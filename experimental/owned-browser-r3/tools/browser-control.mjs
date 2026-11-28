@@ -20,28 +20,35 @@ const redactUrl=value=>{
  }catch{return {url:null,queryRedacted:false,fragmentRedacted:false,schemeRedacted:false};}
 };
 const exists=p=>{try{return fs.statSync(p).isFile();}catch{return false;}};
-function which(name){
- const exts=process.platform==='win32'?['.exe','.cmd','']:[''];
- for(const dir of String(process.env.PATH??'').split(path.delimiter).filter(Boolean)){
-  for(const ext of exts){const p=path.join(dir,name+ext);if(exists(p))return p;}
- }
- return null;
+// A JSON request cannot authorize a new executable. The owner launch
+// environment may pin an absolute browser file; never trust PATH discovery.
+function browserCandidates(){
+ const pin=process.env.SBL_TRUSTED_BROWSER_EXECUTABLE;
+ const owner=typeof pin==='string'&&path.isAbsolute(pin)&&exists(pin)?[path.resolve(pin)]:[];
+ const candidates=process.platform==='win32' ? [
+   path.join(os.homedir(),'AppData','Local','Google','Chrome','Application','chrome.exe'),
+   path.join(os.homedir(),'AppData','Local','Microsoft','Edge','Application','msedge.exe'),
+   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+   'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+   'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+   'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+ ] : [
+   '/usr/bin/google-chrome','/usr/bin/google-chrome-stable',
+   '/usr/bin/chromium','/usr/bin/chromium-browser','/usr/bin/microsoft-edge',
+   '/usr/bin/msedge','/opt/google/chrome/chrome','/snap/bin/chromium'
+ ];
+ return [...owner,...candidates].filter(exists);
+}
+function sameBrowserPath(left,right){
+ if(typeof left!=='string'||!path.isAbsolute(left))return false;
+ const a=path.resolve(left),b=path.resolve(right);
+ return process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 }
 function detectBrowser(explicit){
- if(typeof explicit==='string'&&explicit&&exists(explicit))return path.resolve(explicit);
- const candidates=[];
- if(process.platform==='win32'){
-  for(const base of [process.env.LOCALAPPDATA,process.env.PROGRAMFILES,process.env['PROGRAMFILES(X86)']].filter(Boolean)){
-   candidates.push(path.join(base,'Google','Chrome','Application','chrome.exe'));
-   candidates.push(path.join(base,'Microsoft','Edge','Application','msedge.exe'));
-  }
- }else{
-  for(const n of ['google-chrome','google-chrome-stable','chromium','chromium-browser','microsoft-edge','msedge']){
-   const p=which(n);if(p)candidates.push(p);
-  }
-  candidates.push('/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser','/usr/bin/microsoft-edge');
- }
- return candidates.find(exists)??null;
+ const approved=browserCandidates();
+ if(explicit!==undefined&&explicit!==null)
+   return approved.find(p=>sameBrowserPath(explicit,p))??null;
+ return approved[0]??null;
 }
 class Cdp {
  constructor(url){this.url=url;this.ws=null;this.seq=0;this.pending=new Map();}
@@ -125,7 +132,9 @@ async function startBrowserForRelaunch(prior,headless){
 async function startBrowser(req){
  if(browser)throw fail('BROWSER_SESSION_ALREADY_RUNNING');
  if(req.isolated!==true||req.headless!==true)throw fail('BROWSER_FIXTURE_ISOLATED_HEADLESS_ONLY');
- const executable=detectBrowser(req.executable);if(!executable)throw fail('BROWSER_EXECUTABLE_NOT_FOUND');
+ const executable=detectBrowser(req.executable);
+ if(!executable)throw fail(req.executable!==undefined&&req.executable!==null
+   ?'BROWSER_EXECUTABLE_NOT_APPROVED':'BROWSER_EXECUTABLE_NOT_FOUND');
  const profileDir=path.resolve(req.profileDir);
  const expectedRoot=process.env.SBL_PROFILE_ROOT;
  if(!expectedRoot||path.dirname(profileDir)!==path.resolve(expectedRoot)||fs.realpathSync(expectedRoot)!==path.resolve(expectedRoot)||fs.lstatSync(expectedRoot).isSymbolicLink())throw fail('BROWSER_FIXTURE_ROOT');

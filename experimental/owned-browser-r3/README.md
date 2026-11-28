@@ -16,3 +16,5 @@ Evidence-backed scope:
 Important boundary: `tools/browser-control.mjs` in this snapshot is intentionally fixture-only and must not replace the production browser-control tool. It requires isolated/headless fixture inputs and a pinned local fixture URL. It is preserved here for future integration work after durable monitor privacy and long-run gates.
 
 Production baseline remains the normal v0.10.6 browser implementation unless a later independently qualified revision explicitly promotes this component.
+
+Security candidate, separate from the 2026-10-02 accepted R0 evidence: untrusted JSON may select only fixed OS browser install paths or an exact absolute file pinned by the owner through SBL_TRUSTED_BROWSER_EXECUTABLE before helper launch. Caller PATH is not trusted. NO_PROMOTE until independently reviewed; original R0 bytes remain in Git history.
