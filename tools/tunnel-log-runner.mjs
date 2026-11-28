@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { gzipSync, gunzipSync } from 'node:zlib';
+import { isApprovedManagedTunnel, sanitizedTunnelChildEnv } from './tunnel-managed-key.mjs';
 
 const fail = (message) => {
   process.stderr.write(String(message) + '\n');
@@ -15,7 +16,8 @@ function parse(argv) {
     statusFile: '',
     maxBytes: 8 * 1024 * 1024,
     maxFiles: 3,
-    child: []
+    child: [],
+    managedTunnel: false
   };
   let i = 0;
   for (; i < argv.length; i += 1) {
@@ -23,6 +25,11 @@ function parse(argv) {
     if (arg === '--') {
       out.child = argv.slice(i + 1);
       break;
+    }
+    if (arg === '--managed-tunnel') {
+      if (out.managedTunnel) fail('duplicate managed-tunnel flag');
+      out.managedTunnel = true;
+      continue;
     }
     const value = argv[i + 1];
     if (arg === '--log-file') { out.logFile = value ?? ''; i += 1; continue; }
@@ -203,22 +210,28 @@ function forward(signal) {
 process.on('SIGTERM', () => forward('SIGTERM'));
 process.on('SIGINT', () => forward('SIGINT'));
 
+const [exe, ...args] = cfg.child;
+if (cfg.managedTunnel && !isApprovedManagedTunnel(exe, args)) {
+  fail('MANAGED_TUNNEL_EXECUTABLE_UNTRUSTED');
+}
+let childEnv;
+try {
+  childEnv = sanitizedTunnelChildEnv(process.env, cfg.managedTunnel);
+} catch {
+  fail('MANAGED_TUNNEL_CREDENTIAL_UNAVAILABLE');
+}
+delete process.env.CONTROL_PLANE_API_KEY;
+delete process.env.OPENAI_API_KEY;
+
 ensureStartupBound();
 openCurrent();
 writeStatus(true, { lastRotationReason: rotations ? 'startup-legacy-oversize' : null });
-
-const [exe, ...args] = cfg.child;
-const childEnv = { ...process.env };
 child = spawn(exe, args, {
   stdio: ['ignore', 'pipe', 'pipe'],
   shell: false,
   windowsHide: true,
   env: childEnv
 });
-delete process.env.CONTROL_PLANE_API_KEY;
-delete process.env.OPENAI_API_KEY;
-delete childEnv.CONTROL_PLANE_API_KEY;
-delete childEnv.OPENAI_API_KEY;
 writeStatus(true, { lastRotationReason: rotations ? 'startup-legacy-oversize' : null });
 
 child.stdout.on('data', writeChunk);
