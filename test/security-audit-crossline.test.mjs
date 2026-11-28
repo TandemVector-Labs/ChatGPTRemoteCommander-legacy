@@ -99,3 +99,25 @@ test('historical full PEM block is never excluded by source syntax pinning',()=>
   assert.match(r.stderr,/"scope":"HISTORY","type":"Private key block"/);
 });
 
+
+// An identical-looking fixture value in any new commit remains a finding.
+test('new synthetic-looking tunnel ID cannot inherit old provenance',()=>{
+  const r=fixture(cwd=>{
+    git(cwd,'branch','clean');
+    writeFileSync(join(cwd,'probe.js'),"const id='tunnel_"+'0123456789abcdef'.repeat(2)+"';\n");
+    git(cwd,'add','probe.js');git(cwd,'commit','-qm','unknown tunnel fixture');
+    git(cwd,'switch','-q','clean');
+  });
+  assert.equal(r.status,1);
+  assert.match(r.stderr,/"scope":"HISTORY","type":"Tunnel identifier"/);
+});
+test('new synthetic-looking Bearer cannot inherit old provenance',()=>{
+  const r=fixture(cwd=>{
+    git(cwd,'branch','clean');
+    writeFileSync(join(cwd,'probe.js'),"const fake='"+bearer+'FIXTURE_PRIVATE_ACCESS'+"';\n");
+    git(cwd,'add','probe.js');git(cwd,'commit','-qm','unknown bearer fixture');
+    git(cwd,'switch','-q','clean');
+  });
+  assert.equal(r.status,1);
+  assert.match(r.stderr,/"scope":"HISTORY","type":"Bearer token literal"/);
+});
