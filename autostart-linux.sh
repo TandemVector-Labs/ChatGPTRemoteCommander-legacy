@@ -173,7 +173,7 @@ launch_tunnel_with_exe() {
   status_file="$VAR_DIR/tunnel-$(safe_profile "$profile").log.rotation.json"
   runner="$ROOT/tools/tunnel-log-runner.mjs"
   [[ -f "$runner" ]] || { log "TUNNEL_LOG_RUNNER_MISSING profile=$profile"; return 1; }
-  env -u OPENAI_API_KEY CONTROL_PLANE_API_KEY="$(cat "$cred")"     nohup node "$runner"       --log-file "$log_file"       --status-file "$status_file"       --max-bytes 8388608       --max-files 3       -- "$exe" run --profile "$profile" --profile-dir "$PROFILE_DIR" --log.file stdout >/dev/null 2>&1 &
+  env -u OPENAI_API_KEY CONTROL_PLANE_API_KEY="$(cat "$cred")"     nohup node "$runner"       --log-file "$log_file"       --status-file "$status_file"       --max-bytes 8388608       --max-files 3       --managed-tunnel       -- "$exe" run --profile "$profile" --profile-dir "$PROFILE_DIR" --log.file stdout >/dev/null 2>&1 &
   STARTED_TUNNEL_PID=$!
   log "TUNNEL_STARTED profile=$profile pid=$STARTED_TUNNEL_PID exe=$exe logRotation=8MiB/3"
 }
