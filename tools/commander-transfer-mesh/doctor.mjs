@@ -18,6 +18,26 @@ const output={schema:'ctmesh-doctor-v1',ok:false,alias:null,version:null,apiStat
  activePairCount:0,legacyBroadcastPaused:false,staleMisconfiguredActive:0,connectedPeers:0,
  expectedPeers:Object.keys(IDS).length-1,disconnectedPeers:[],connectivityReady:false,transports:{},errors:[]};
 function err(e){output.errors.push(String(e?.message||e).slice(0,200).replace(/<apikey>.*?<\/apikey>/ig,'[REDACTED]'));}
+
+/** Pair health is only valid for a real, local, owner-scoped directory.
+ * Matching path strings alone would also accept a symlink or Windows junction.
+ * This is a read-only check, not an authorization or permission grant.
+ */
+export function isSafePeerFolderRoot({root,peerName,folderPath}={}){
+ if(typeof root!=='string'||!root||typeof peerName!=='string'||!peerName||
+   typeof folderPath!=='string'||!folderPath)return false;
+ try{
+  const ownerRoot=path.resolve(root),pairs=path.join(ownerRoot,'pairs');
+  const expected=path.join(pairs,peerName);
+  if(path.resolve(folderPath)!==expected)return false;
+  for(const directory of [ownerRoot,pairs,expected]){
+   const stat=fs.lstatSync(directory);
+   if(!stat.isDirectory()||stat.isSymbolicLink())return false;
+  }
+  return fs.realpathSync(folderPath)===fs.realpathSync(expected);
+ }catch{return false;}
+}
+
 export function evaluatePeerConnectivity(connections,alias){
  if(!Object.hasOwn(IDS,alias))throw Error('Unknown local peer');
  const rows=connections?.connections;
@@ -82,7 +102,7 @@ try {
   const f=scoped.find(x=>x.id===exp.id);
   if(!f||f.paused||f.devices?.length!==2||new Set(f.devices.map(d=>d.deviceID)).size!==2
    ||!f.devices.some(x=>x.deviceID===id)||!f.devices.some(x=>x.deviceID===exp.peerId)
-   ||path.resolve(f.path)!==path.resolve(root,'pairs',exp.peerName)){err(new Error('Invalid pair '+exp.id));}
+   ||!isSafePeerFolderRoot({root,peerName:exp.peerName,folderPath:f.path})){err(new Error('Invalid pair '+exp.id));}
   else output.activePairCount++;
  }
  output.staleMisconfiguredActive=scoped.filter(f=>!expected.some(x=>x.id===f.id)&&!f.paused).length;
