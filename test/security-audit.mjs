@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import { createHash } from 'node:crypto';
 import {isVerifiedSyntheticNotionBearer} from '../tools/security-audit-history.mjs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
@@ -26,11 +27,8 @@ const patterns = [
   ['Developer Windows path', /C:\\Users\\[^\\\r\n]+\\source\\repos\\ChatGPTRemoteCommander/i]
 ];
 
-// Reject every real private-key marker, except this precisely known V2 test
-// placeholder (a JavaScript string containing the literal backslash-n and
-// the word "fixture"; it is not a PEM or a credential). This exception applies
-// to individual marker occurrences, including those in git history. It must
-// never suppress a separate PEM marker anywhere in the same file or commit.
+// Full PEM syntactic detection remains strict. Known historical synthetic
+// Bearer and Tunnel examples are permitted only with exact source provenance.
 const mockPemHeader = '-----BEGIN ' + 'PRIVATE KEY-----';
 const mockPemLiteral = mockPemHeader + String.raw`\\nfixture`;
 const mockPemCodeLiteral = 'pkcs8.indexOf("' + mockPemHeader + '")';
@@ -42,7 +40,7 @@ const mockPemCodeLiteral = 'pkcs8.indexOf("' + mockPemHeader + '")';
 // a live tunnel ID. All other 32-hex tunnel IDs remain audit findings.
 // Preserve committed history; never rewrite it to silence a scanner.
 const knownSyntheticTunnelLabel='tunnel'+'_'+'0123456789abcdef'.repeat(2);
-const syntheticTunnelPattern=new RegExp(knownSyntheticTunnelLabel+'(?![0-9a-f])','g');
+
 const mockBearerLiterals = [
   'Bearer ' + 'verified-test-bearer',
   'Bearer ' + 'dummy-super-secret-12345',
@@ -50,22 +48,21 @@ const mockBearerLiterals = [
   // This fixed noncredential value is deliberately rejected by the test Host.
   'Bearer ' + 'deliberately-invalid-g1-probe',
 ];
-const mockBearerLiteralPatterns = mockBearerLiterals.map(literal=>new RegExp(literal+'(?![A-Za-z0-9._-])','g'));
+const knownStaticBearerSourceLines = new Set([
+  "47e2494fd12c6512d197f78f04b375fa2ed41100|tools/v1-01/installed-g1-readonly-probe.mjs|+|91ae298d777dd42bb29e483665c24d92de257590678239fa2f696341e9113e0f",
+  "9d3808595c1795ad6f261369050bd51bbcef0f3d|test/security-audit.mjs|+|12bac2d0f51dfbf0890fc8386970c961ee303e1138b720d19c20487b335d21db",
+  "a89f4815aef76fdc6631104f96b025123e955160|tools/v1-01/installed-g1-readonly-probe.mjs|-|32d77491c9ad0b608aba7d04116b0cc3ca1721b303ebdd372395ddebf5bb791c",
+]);
+const knownStaticTunnelSourceLines = new Set([
+  "633acfa7d5251538bea86e9e2464820c37de50f8|tools/probe-owner-pair-mtls.mjs|+|ced33ff6f5f0634aa3c38870bf116ec78e949d28a98131da7f9322e0dbf20ad9",
+  "e178bf9b4b4daa6bc2916c106d02b2ac8cf2fa91|tools/probe-owner-pair-mtls.mjs|-|8a5ca2619de853c3de2425a35ddb6da0ebb0d0c19a307325113cabfac8ced74c",
+]);
+
 function secretPatternMatches(type,pattern,text) {
   let sample=text;
-  if(type==='Private key block')
+  if(type==='Private key block'){
     sample=sample.replaceAll(mockPemLiteral,'[MOCK_V2_TLS_KEY_PLACEHOLDER]');
-  if(type==='Private key block')
     sample=sample.replaceAll(mockPemCodeLiteral,'[PKCS8_HEADER_PARSER]');
-  if(type==='Tunnel identifier'){
-    syntheticTunnelPattern.lastIndex=0;
-    sample=sample.replace(syntheticTunnelPattern,'[NONPRODUCTION_TUNNEL_FIXTURE]');
-  }
-  if(type==='Bearer token literal') {
-    for(const fixturePattern of mockBearerLiteralPatterns) {
-      fixturePattern.lastIndex=0;
-      sample=sample.replace(fixturePattern,'[SYNTHETIC_BEARER_TEST_FIXTURE]');
-    }
   }
   pattern.lastIndex=0;
   return pattern.test(sample);
@@ -124,24 +121,24 @@ pemHeaderPattern.lastIndex=0;
 if(!pemHeaderPattern.test(syntheticPem('OPENSSH ','OPENSSH ',pemBody,'\r\n')))
   throw new Error('SECURITY_AUDIT_CURRENT_TREE_PEM_CRLF_CONTROL_FAILED');
 const bearerPattern=patterns.find(([type])=>type==='Bearer token literal')[1];
-if(mockBearerLiterals.some(literal=>secretPatternMatches('Bearer token literal',bearerPattern,literal))
+// Generic scan never exempts a fixture-shaped value; historical exemptions
+// require matching original commit, path, change type and whole line SHA-256.
+if(mockBearerLiterals.some(literal=>!secretPatternMatches('Bearer token literal',bearerPattern,literal))
   ||!secretPatternMatches('Bearer token literal',bearerPattern,'Bearer '+'A'.repeat(20))
   ||mockBearerLiterals.some(literal=>!secretPatternMatches('Bearer token literal',bearerPattern,literal+'x')))
-  throw new Error('Bearer pattern exception regression');
-
+  throw new Error('SECURITY_AUDIT_BEARER_SOURCE_CONTEXT_REGRESSION');
 const tunnelPattern = patterns.find(([type]) => type === 'Tunnel identifier')[1];
 if (!tunnelPattern.test('tunnel' + '_' + '0123456789abcdef'.repeat(2)) || tunnelPattern.test('tunnel_control_plane_fresh') || tunnelPattern.test('TUNNEL_HEALTH_UNKNOWN_LISTENER')) {
   // Pure matcher control, before the sole known QA fixture exception.
 
   throw new Error('Tunnel identifier audit pattern regression');
 }
-if(secretPatternMatches('Tunnel identifier',tunnelPattern,knownSyntheticTunnelLabel)
+if(!secretPatternMatches('Tunnel identifier',tunnelPattern,knownSyntheticTunnelLabel)
   ||!secretPatternMatches('Tunnel identifier',tunnelPattern,knownSyntheticTunnelLabel+'a')
-  ||!secretPatternMatches('Tunnel identifier',tunnelPattern,
-      'tunnel'+'_'+'f'.repeat(32))
+  ||!secretPatternMatches('Tunnel identifier',tunnelPattern,'tunnel'+'_'+'f'.repeat(32))
   ||!secretPatternMatches('Tunnel identifier',tunnelPattern,
       knownSyntheticTunnelLabel+' '+('tunnel'+'_'+'e'.repeat(32))))
-  throw new Error('SECURITY_AUDIT_SYNTHETIC_TUNNEL_EXCEPTION_REGRESSION');
+  throw new Error('SECURITY_AUDIT_TUNNEL_SOURCE_CONTEXT_REGRESSION');
 
 // Scan complete Git history without buffering the entire potentially multi-GB patch.
 // Lines are bounded; anything above the bound fails closed instead of being skipped.
@@ -151,6 +148,17 @@ function makeHistoryScanner(rules) {
   let currentCommit = '', currentPath = '';
   let parentPem = null, currentPem = null;
   const limit = 16 * 1024 * 1024;
+  let inHunk = false;
+  function isPinnedHistoricalFixture(type,line,index) {
+    if(!inHunk || index<preceding.length || !currentCommit || !currentPath
+      || !['+','-',' '].includes(line[0])) return false;
+    const pins=type==='Bearer token literal' ? knownStaticBearerSourceLines
+      : type==='Tunnel identifier' ? knownStaticTunnelSourceLines : null;
+    if(!pins)return false;
+    const digest=createHash('sha256').update(line.replace(/\r?\n$/,'')).digest('hex');
+    return pins.has([currentCommit,currentPath,line[0],digest].join('|'));
+  }
+
   function advancePem(state, content) {
     const header=content.match(/^-----BEGIN (RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----$/i);
     if(header){state.active={label:header[1]??'',bodyChars:0};return;}
@@ -171,15 +179,17 @@ function makeHistoryScanner(rules) {
     // Track exact history origin so the sole historical Notion test bearer
     // cannot mask a secret in any other file or commit.
     const commit=/^commit ([0-9a-f]{40})(?:\r?\n|$)/.exec(line);
-    if(commit){currentCommit=commit[1];currentPath='';preceding='';resetPem();return;}
+    if(commit){currentCommit=commit[1];currentPath='';preceding='';inHunk=false;resetPem();return;}
     const patch=/^diff --git a\/(.+?) b\/(.+?)(?:\r?\n|$)/.exec(line);
     if(patch){
       currentPath=patch[1]===patch[2]?patch[1]:'';
-      preceding='';resetPem();return;
+      inHunk=false;preceding='';resetPem();return;
     }
-    if(/^diff --(?:cc|combined) /.test(line))currentPath='';
-    if(/^(?:diff --(?:cc|combined) |@@)/.test(line)){
-      preceding='';resetPem();return;
+    if(/^diff --(?:cc|combined) /.test(line)){
+      currentPath='';inHunk=false;preceding='';resetPem();return;
+    }
+    if(/^@@ /.test(line)){
+      inHunk=true;preceding='';resetPem();return;
     }
     const raw=line.trimEnd();
     const side=raw[0],content=raw.slice(1).trim();
@@ -198,13 +208,17 @@ function makeHistoryScanner(rules) {
     const sample=preceding+line;
     for(const [name,pattern] of rules){
       if(name==='Private key block')continue;
-      if(name==='Bearer token literal'){
+      if(name==='Bearer token literal' || name==='Tunnel identifier'){
         const flags=pattern.flags.includes('g')?pattern.flags:pattern.flags+'g';
         const finder=new RegExp(pattern.source,flags);
         for(const match of sample.matchAll(finder)){
-          if(isVerifiedSyntheticNotionBearer(name,match[0],
+          // The bounded previous-line tail has already been scanned. Only
+          // genuinely new or cross-line matches are admissible here.
+          if(match.index+match[0].length<=preceding.length)continue;
+          if(name==='Bearer token literal' && isVerifiedSyntheticNotionBearer(name,match[0],
               {commit:currentCommit,file:currentPath}))continue;
-          if(secretPatternMatches(name,pattern,match[0]))hits.add(name);
+          if(isPinnedHistoricalFixture(name,line,match.index))continue;
+          hits.add(name);
         }
       }else if(secretPatternMatches(name,pattern,sample))hits.add(name);
     }
@@ -242,6 +256,17 @@ if(syntheticNotionHistoryProbe(validFixtureCommit,verifiedNotionFile,fakeNotionB
   ||!syntheticNotionHistoryProbe(validFixtureCommit,'src/notion-mcp-engine.mjs',fakeNotionBearer).has('Bearer token literal')
   ||!syntheticNotionHistoryProbe(validFixtureCommit,verifiedNotionFile,'Bearer '+'A'.repeat(30)).has('Bearer token literal'))
   throw new Error('SECURITY_AUDIT_NOTION_EXACT_PROVENANCE_REGRESSION');
+
+// Negative: a fixture string reused in any other commit/file is NOT safe.
+const untrustedFixtureProbe=makeHistoryScanner(patterns);
+untrustedFixtureProbe.write('commit '+'0'.repeat(40)+'\n');
+untrustedFixtureProbe.write('diff --git a/test/new.mjs b/test/new.mjs\n');
+untrustedFixtureProbe.write('@@ -0,0 +1,2 @@\n');
+untrustedFixtureProbe.write('+const bearer='+JSON.stringify('Bearer '+'deliberately-invalid-g1-probe')+';\n');
+untrustedFixtureProbe.write('+const tunnel='+JSON.stringify(knownSyntheticTunnelLabel)+';\n');
+const untrustedHits=untrustedFixtureProbe.finish();
+if(!untrustedHits.has('Bearer token literal') || !untrustedHits.has('Tunnel identifier'))
+  throw new Error('SECURITY_AUDIT_HISTORY_ORIGIN_BYPASS');
 
 const markerOnlyProbe=makeHistoryScanner(patterns);
 markerOnlyProbe.write('commit '+'f'.repeat(40)+'\n');
