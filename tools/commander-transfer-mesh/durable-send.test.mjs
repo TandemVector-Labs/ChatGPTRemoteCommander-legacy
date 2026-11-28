@@ -70,3 +70,34 @@ test('durable enqueue refuses source outside allowlisted root',()=>{
   assert.equal(fs.existsSync(path.join(root,'jobs','Linux','durable-unsafe-001.json')),false);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+test('durable worker refuses redirected peer transfer directory',async()=>{
+ const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-org-durable-root-')));
+ const outside=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-org-durable-outside-')));
+ try{
+  const allow=path.join(root,'source');fs.mkdirSync(allow);
+  fs.writeFileSync(path.join(root,'node.json'),JSON.stringify({alias:'PC'}));
+  const file=path.join(allow,'safe-source.bin');fs.writeFileSync(file,'durable-transfer-guard-fixture');
+  const peerRoot=path.join(root,'pairs','Linux');fs.mkdirSync(peerRoot,{recursive:true});
+  fs.symlinkSync(outside,path.join(peerRoot,'transfers'),process.platform==='win32'?'junction':'dir');
+  const id='durable-redirect-001';
+  let outcome='UNKNOWN',reason=null;
+  try{
+   call(root,'enqueue','--peer','Linux','--path',file,'--source-root',allow,'--id',id);
+   for(let i=0;i<80;i++){
+    const current=call(root,'job-status','--peer','Linux','--id',id);
+    if(['PUBLISHED','FAILED','CANCELLED'].includes(current.status)){outcome=current.status;reason=current.errorCode;break;}
+    await sleep(50);
+   }
+  }catch(e){
+   assert.match(String(e?.stderr||e),/TRANSFER_DIRECTORY_UNSAFE/,'failure must be due to rejected internal path');
+   outcome='REJECTED';
+  }
+  assert.ok(['FAILED','REJECTED'].includes(outcome),'redirected transfer directory must fail closed; got '+outcome);
+  if(outcome==='FAILED')assert.equal(reason,'TRANSFER_DIRECTORY_UNSAFE');
+  assert.equal(fs.existsSync(path.join(outside,id)),false,'transfer must not write outside owner pair root');
+ }finally{
+  fs.rmSync(root,{recursive:true,force:true});
+  fs.rmSync(outside,{recursive:true,force:true});
+ }
+});
