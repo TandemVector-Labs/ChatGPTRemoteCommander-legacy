@@ -3,10 +3,12 @@ import path from 'node:path';
 import os from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 
 const G=1024n**3n;
 export const TEN_GIB=10n*G;
-const PEERS=new Set(['PC','Linux','EmadServer','Amirreza']);
+const PEERS=new Set(['PC','Linux','MMZ','EmadServer','Amirreza']);
+const LEGACY_DURABLE_PEERS=[...PEERS].filter(peer=>peer!=='MMZ');
 const str=v=>typeof v==='string'&&v.length>0;
 export function evaluateLargeTransfer({bytes,freeBytes,pendingBytes=0n,maxSourceBytes=16n*G,maxPendingBytes=64n*G,activeJobs=0,maxActiveJobs=3,role='send',backendCompatible=true}){
   if(typeof bytes!=='bigint'||bytes<=0n||!['send','receive'].includes(role))throw Error('INVALID_PREFLIGHT_REQUEST');
@@ -46,13 +48,46 @@ function readJournal(root){
   }
   return {pending,active};
 }
-function compatible(root){
- const cli=path.join(root,'durable-send.mjs');
- if(!fs.existsSync(cli)||!fs.statSync(cli).isFile())return false;
+// The caller-selected transfer root is data, NEVER a source of executable code.
+// Check deployed worker bytes against this command's trusted bundled sibling,
+// then run only the trusted executable for read-only capabilities.
+// This is source identity, not an authorization or runtime-version promotion.
+const MAX_TRUSTED_BACKEND_BYTES=1024*1024;
+function checkedScriptDigest(file){
+ let fd;
  try{
-   const out=execFileSync(process.execPath,[cli,'capabilities'],{env:{...process.env,COMMANDER_TRANSFER_HOME:root},encoding:'utf8',timeout:4000,maxBuffer:4096,windowsHide:true,stdio:['ignore','pipe','ignore']});
+  const before=fs.lstatSync(file);
+  if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1
+    ||before.size<1||before.size>MAX_TRUSTED_BACKEND_BYTES)return null;
+  fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));
+  const live=fs.fstatSync(fd);
+  if(!live.isFile()||live.nlink!==1||live.dev!==before.dev||live.ino!==before.ino
+    ||live.size!==before.size)return null;
+  const h=createHash('sha256'),buffer=Buffer.allocUnsafe(65536);
+  let total=0;
+  for(;;){
+   const n=fs.readSync(fd,buffer,0,buffer.length,null);
+   if(!n)break;
+   total+=n;
+   if(total>MAX_TRUSTED_BACKEND_BYTES)return null;
+   h.update(buffer.subarray(0,n));
+  }
+  return total===before.size?h.digest('hex'):null;
+ }catch{return null;}
+ finally{if(fd!==undefined)fs.closeSync(fd);}
+}
+function compatible(root,alias,peer){
+ const candidate=path.join(root,'durable-send.mjs');
+ const trusted=fileURLToPath(new URL('./durable-send.mjs',import.meta.url));
+ const expected=checkedScriptDigest(trusted);
+ if(!expected||checkedScriptDigest(candidate)!==expected)return false;
+ try{
+   const out=execFileSync(process.execPath,[trusted,'capabilities'],{env:{...process.env,COMMANDER_TRANSFER_HOME:root},encoding:'utf8',timeout:4000,maxBuffer:4096,windowsHide:true,stdio:['ignore','pipe','ignore']});
    const v=JSON.parse(out);
-   return v.schema==='ctmesh-durable-v1'&&v.contractVersion===2&&v.admissionQuotas===true;
+   if(!v||v.schema!=='ctmesh-durable-v1'||v.contractVersion!==2||v.admissionQuotas!==true) return false;
+   const peers=Object.hasOwn(v,'supportedPeers')?v.supportedPeers:LEGACY_DURABLE_PEERS;
+   return Array.isArray(peers)&&peers.length>0&&peers.length<=PEERS.size&&
+     peers.every(p=>PEERS.has(p))&&new Set(peers).size===peers.length&&peers.includes(alias)&&peers.includes(peer);
  }catch{return false;}
 }
 function main(){
@@ -70,7 +105,7 @@ function main(){
  const maxJobs=Number(opt(argv,'max-active-jobs','3'));
  const result=evaluateLargeTransfer({bytes,freeBytes:stat.bavail*stat.bsize,pendingBytes:j.pending,
   maxSourceBytes:configMax,maxPendingBytes:configPending,activeJobs:j.active,maxActiveJobs:maxJobs,role,
-  backendCompatible:compatible(root)});
+  backendCompatible:compatible(root,alias,peer)});
  const response={schema:'ctmesh-large-preflight-v1',alias,peer,root,bytes:bytes.toString(),
    freeBytes:(stat.bavail*stat.bsize).toString(),pendingBytes:j.pending.toString(),
    reservedBytes:result.reservedBytes.toString(),safeToAttempt:result.safeToAttempt,
