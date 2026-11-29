@@ -216,9 +216,14 @@ test('R3 fixture rejects PATH-shadowed executable selection',()=>{
  const r=fixtureExecutableRequest('status',process.execPath,{shadow:true});
  assert.equal(r.available,false);assert.equal(r.executable,null);
 });
-test('R3 fixture recognizes an owner pinned path but refuses mismatched JSON',()=>{
- const approved=fixtureExecutableRequest('status',process.execPath,{pin:process.execPath});
- assert.equal(approved.available,true);assert.equal(approved.executable,process.execPath);
- const wrong=fixtureExecutableRequest('status',join(tmpdir(),'untrusted-other'),{pin:process.execPath});
- assert.equal(wrong.available,false);assert.equal(wrong.executable,null);
+test('R3 fixture refuses owner-environment arbitrary executables outside known OS installs',()=>{
+ const r=fixtureExecutableRequest('status',process.execPath,{pin:process.execPath});
+ assert.equal(r.available,false);
+ assert.equal(r.executable,null);
+});
+test('R3 fixture default discovery never selects a caller-provided arbitrary binary',()=>{
+ const r=fixtureExecutableRequest('status',undefined,{pin:process.execPath});
+ assert.notEqual(r.executable,process.execPath);
+ if(!r.available)assert.equal(r.executable,null);
+ else assert.match(r.executable,/(chrome|chromium|msedge)/i);
 });

@@ -17,4 +17,4 @@ Important boundary: `tools/browser-control.mjs` in this snapshot is intentionall
 
 Production baseline remains the normal v0.10.6 browser implementation unless a later independently qualified revision explicitly promotes this component.
 
-Security candidate, separate from the 2026-10-02 accepted R0 evidence: untrusted JSON may select only fixed OS browser install paths or an exact absolute file pinned by the owner through SBL_TRUSTED_BROWSER_EXECUTABLE before helper launch. Caller PATH is not trusted. NO_PROMOTE until independently reviewed; original R0 bytes remain in Git history.
+Security candidate, separate from the 2026-10-02 accepted R0 evidence: untrusted JSON may select only fixed OS browser install paths (custom executable paths are not admitted by this fixture). Caller PATH is not trusted. NO_PROMOTE until independently reviewed; original R0 bytes remain in Git history.

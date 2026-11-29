@@ -23,8 +23,6 @@ const exists=p=>{try{return fs.statSync(p).isFile();}catch{return false;}};
 // A JSON request cannot authorize a new executable. The owner launch
 // environment may pin an absolute browser file; never trust PATH discovery.
 function browserCandidates(){
- const pin=process.env.SBL_TRUSTED_BROWSER_EXECUTABLE;
- const owner=typeof pin==='string'&&path.isAbsolute(pin)&&exists(pin)?[path.resolve(pin)]:[];
  const candidates=process.platform==='win32' ? [
    path.join(os.homedir(),'AppData','Local','Google','Chrome','Application','chrome.exe'),
    path.join(os.homedir(),'AppData','Local','Microsoft','Edge','Application','msedge.exe'),
@@ -37,7 +35,7 @@ function browserCandidates(){
    '/usr/bin/chromium','/usr/bin/chromium-browser','/usr/bin/microsoft-edge',
    '/usr/bin/msedge','/opt/google/chrome/chrome','/snap/bin/chromium'
  ];
- return [...owner,...candidates].filter(exists);
+ return candidates.filter(exists);
 }
 function sameBrowserPath(left,right){
  if(typeof left!=='string'||!path.isAbsolute(left))return false;
