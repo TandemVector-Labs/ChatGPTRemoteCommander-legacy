@@ -7,13 +7,22 @@ import crypto from 'node:crypto';
 import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 process.umask(0o077);
-const root=path.resolve(process.env.COMMANDER_TRANSFER_HOME||(
- process.platform==='win32'?path.join(process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData','Local'),'CommanderTransferPilot'):path.join(os.homedir(),'.local','share','commander-transfer-pilot')));
+// Canonical store identity is the directory of this verified executable,
+// never an arbitrary caller-supplied environment path.
+const root=path.dirname(fs.realpathSync.native(fileURLToPath(import.meta.url)));
+const requestedRoot=process.env.COMMANDER_TRANSFER_HOME;
 const peers=['PC','Linux','EmadServer','Amirreza'];
 const re=/^[a-zA-Z0-9][a-zA-Z0-9._-]{2,90}$/;
 const [command,...args]=process.argv.slice(2);
 const opt=k=>{const i=args.indexOf('--'+k);return i<0?undefined:args[i+1];};
 const assertion=(test,code)=>{if(!test)throw Error(code);};
+// The installed Core places this executable inside the configured transfer root.
+// Capabilities is read-only; every other entrypoint needs an exact root binding.
+if(command!=='capabilities'){
+ const requested=typeof requestedRoot==='string'&&path.isAbsolute(requestedRoot)?path.resolve(requestedRoot):null;
+ assertion(Boolean(requested)&&requested===root,
+  'DURABLE_STORE_ROOT_NOT_BOUND_TO_EXECUTABLE');
+}
 const within=(file,base)=>{const rel=path.relative(base,file);return rel===''||(rel!=='..'&&!rel.startsWith('..'+path.sep)&&!path.isAbsolute(rel));};
 function safePaths(peer,id){
  assertion(peers.includes(peer)&&re.test(String(id||'')),'INVALID_TRANSFER_ID_OR_PEER');

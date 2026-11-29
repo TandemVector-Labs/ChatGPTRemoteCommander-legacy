@@ -6,7 +6,15 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const cli=fileURLToPath(new URL('./durable-send.mjs',import.meta.url));
-const call=(root,...args)=>execFileSync(process.execPath,[cli,...args],{encoding:'utf8',timeout:12000,env:{...process.env,COMMANDER_TRANSFER_HOME:root}});
+// The installed product executes a backend located inside its canonical store.
+// Copy candidate bytes into each disposable test store to exercise that contract.
+const fixtureCli=root=>{
+ const local=path.join(root,'durable-send.mjs');
+ if(!fs.existsSync(local))fs.copyFileSync(cli,local,fs.constants.COPYFILE_EXCL);
+ else assert.deepEqual(fs.readFileSync(local),fs.readFileSync(cli),'QA_BACKEND_SOURCE_CHANGED');
+ return local;
+};
+const call=(root,...args)=>execFileSync(process.execPath,[fixtureCli(root),...args],{encoding:'utf8',timeout:12000,env:{...process.env,COMMANDER_TRANSFER_HOME:root}});
 test('limits fail closed before queue admission and do not leave admission locks',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-quota-'));
  try{

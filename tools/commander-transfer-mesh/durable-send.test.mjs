@@ -7,8 +7,16 @@ import crypto from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const cli=fileURLToPath(new URL('./durable-send.mjs',import.meta.url));
+// The installed product executes a backend located inside its canonical store.
+// Copy candidate bytes into each disposable test store to exercise that contract.
+const fixtureCli=root=>{
+ const local=path.join(root,'durable-send.mjs');
+ if(!fs.existsSync(local))fs.copyFileSync(cli,local,fs.constants.COPYFILE_EXCL);
+ else assert.deepEqual(fs.readFileSync(local),fs.readFileSync(cli),'QA_BACKEND_SOURCE_CHANGED');
+ return local;
+};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-function call(root,...args){const raw=execFileSync(process.execPath,[cli,...args],{encoding:'utf8',timeout:10000,env:{...process.env,COMMANDER_TRANSFER_HOME:root}}).trim();return JSON.parse(raw);}
+function call(root,...args){const raw=execFileSync(process.execPath,[fixtureCli(root),...args],{encoding:'utf8',timeout:10000,env:{...process.env,COMMANDER_TRANSFER_HOME:root}}).trim();return JSON.parse(raw);}
 async function done(root,peer,id){
  for(let i=0;i<200;i++){
   const r=call(root,'job-status','--peer',peer,'--id',id);

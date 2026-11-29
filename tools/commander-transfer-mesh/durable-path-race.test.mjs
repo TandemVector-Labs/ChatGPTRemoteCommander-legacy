@@ -7,6 +7,14 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import crypto from 'node:crypto';
 const cli=fileURLToPath(new URL('./durable-send.mjs',import.meta.url));
+// The installed product executes a backend located inside its canonical store.
+// Copy candidate bytes into each disposable test store to exercise that contract.
+const fixtureCli=root=>{
+ const local=path.join(root,'durable-send.mjs');
+ if(!fs.existsSync(local))fs.copyFileSync(cli,local,fs.constants.COPYFILE_EXCL);
+ else assert.deepEqual(fs.readFileSync(local),fs.readFileSync(cli),'QA_BACKEND_SOURCE_CHANGED');
+ return local;
+};
 function race(side){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-durable-swap-'));
  try{
@@ -36,7 +44,7 @@ function race(side){
       +"fs.openSync=(file,flags,mode)=>{const f=String(file);if(!swapped&&(f===process.env.TVL_SWAP_FILE||(f.startsWith('/proc/self/fd/')&&f.endsWith('/'+process.env.TVL_SWAP_BASENAME)))){\n"
       +"swapped=true;fs.unlinkSync(file);fs.symlinkSync(process.env.TVL_OUTSIDE,file);\n"
       +"}return raw(file,flags,mode);};\n");
-   const p=spawnSync(process.execPath,['--import',hook,cli,'work','--peer','Linux','--id',id],{
+   const p=spawnSync(process.execPath,['--import',hook,fixtureCli(path.join(root,'store')),'work','--peer','Linux','--id',id],{
      encoding:'utf8',timeout:15000,
      env:{...process.env,COMMANDER_TRANSFER_HOME:path.join(root,'store'),
        TVL_SWAP_FILE:target,TVL_SWAP_BASENAME:path.basename(target),TVL_OUTSIDE:outside}
@@ -78,7 +86,7 @@ test('staging ancestor symlink swap cannot redirect a copy outside root',{skip:p
      "const origOpen=fs.openSync.bind(fs),origRename=fs.renameSync.bind(fs);let changed=false;\n"+
      "fs.renameSync=(a,b)=>{if(String(a)===process.env.TVL_PART&&String(b).endsWith('/payload.bin'))throw Object.assign(new Error('QA_STOP_AFTER_COPY'),{code:'EXDEV'});return origRename(a,b);};\n"+
      "fs.openSync=(f,flags,mode)=>{if(!changed&&(String(f)===process.env.TVL_PART||/^\\/proc\\/self\\/fd\\/\\d+\\/staging$/.test(String(f)))){changed=true;fs.renameSync(process.env.TVL_PARENT,process.env.TVL_PARENT+'.old');fs.symlinkSync(process.env.TVL_OUTSIDE,process.env.TVL_PARENT,'dir');}return origOpen(f,flags,mode);};\n");
-   const p=spawnSync(process.execPath,['--import',hook,cli,'work','--peer','Linux','--id',id],{
+   const p=spawnSync(process.execPath,['--import',hook,fixtureCli(root),'work','--peer','Linux','--id',id],{
      encoding:'utf8',timeout:15000,env:{...process.env,COMMANDER_TRANSFER_HOME:root,
        TVL_PART:part,TVL_PARENT:parent,TVL_OUTSIDE:outside}});
    assert.equal(p.status,0,p.stderr||String(p.error));
@@ -117,7 +125,7 @@ test('staging ancestor swap just before publish cannot substitute forged payload
       "import fs from 'node:fs';\n"+
       "const rename=fs.renameSync.bind(fs);let hit=false;\n"+
       "fs.renameSync=(from,to)=>{if(!hit&&(String(to)===process.env.TVL_PUBLISH||(String(to).startsWith('/proc/self/fd/')&&String(to).endsWith('/payload.bin')))){hit=true;rename(process.env.TVL_STAGE,process.env.TVL_STAGE+'.old');fs.symlinkSync(process.env.TVL_OUTSIDE,process.env.TVL_STAGE,'dir');}return rename(from,to);};\n");
-    const p=spawnSync(process.execPath,['--import',hook,cli,'work','--peer','Linux','--id',id],{
+    const p=spawnSync(process.execPath,['--import',hook,fixtureCli(root),'work','--peer','Linux','--id',id],{
       encoding:'utf8',timeout:15000,env:{...process.env,COMMANDER_TRANSFER_HOME:root,
       TVL_PART:part,TVL_PUBLISH:published,TVL_STAGE:parent,TVL_OUTSIDE:outside}});
     assert.equal(p.status,0,p.stderr||String(p.error));
@@ -155,7 +163,7 @@ test('destination ancestor swap at publication cannot redirect output outside pa
      "import fs from 'node:fs';\n"+
      "const orig=fs.renameSync.bind(fs);let hit=false;\n"+
      "fs.renameSync=(a,b)=>{if(!hit&&(String(b)===process.env.TVL_PUBLISH||/^\\/proc\\/self\\/fd\\/\\d+\\/payload\\.bin$/.test(String(b)))){hit=true;orig(process.env.TVL_PAIRS,process.env.TVL_PAIRS+'.old');fs.symlinkSync(process.env.TVL_OUTSIDE,process.env.TVL_PAIRS,'dir');}return orig(a,b);};\n");
-   const p=spawnSync(process.execPath,['--import',hook,cli,'work','--peer','Linux','--id',id],{
+   const p=spawnSync(process.execPath,['--import',hook,fixtureCli(root),'work','--peer','Linux','--id',id],{
      encoding:'utf8',timeout:15000,env:{...process.env,COMMANDER_TRANSFER_HOME:root,
       TVL_PUBLISH:published,TVL_PAIRS:pairs,TVL_OUTSIDE:outside}});
    assert.equal(p.status,0,p.stderr||String(p.error));
@@ -186,7 +194,7 @@ test('Linux resumed publish must never write a manifest through swapped destinat
   fs.writeFileSync(hook,"import fs from 'node:fs';\n"+
    "const orig=fs.writeFileSync.bind(fs);let hit=false;\n"+
    "fs.writeFileSync=(f,data,opts)=>{if(!hit&&(String(f)===process.env.TVL_MANIFEST||/^\\/proc\\/self\\/fd\\/\\d+\\/manifest\\.json$/.test(String(f)))){hit=true;fs.renameSync(process.env.TVL_DEST,process.env.TVL_DEST+'.old');fs.symlinkSync(process.env.TVL_OUTSIDE,process.env.TVL_DEST,'dir');}return orig(f,data,opts);};\n");
-  const p=spawnSync(process.execPath,['--import',hook,cli,'work','--peer',peer,'--id',id],{
+  const p=spawnSync(process.execPath,['--import',hook,fixtureCli(root),'work','--peer',peer,'--id',id],{
    encoding:'utf8',timeout:15000,env:{...process.env,COMMANDER_TRANSFER_HOME:root,
    TVL_MANIFEST:manifest,TVL_DEST:destination,TVL_OUTSIDE:outside}});
   assert.equal(p.status,0,p.stderr||String(p.error));
@@ -222,7 +230,7 @@ test('Windows native directory guardian holds ancestry during published payload 
   const env={...process.env,COMMANDER_TRANSFER_HOME:root,
    NODE_OPTIONS:'--import='+pathToFileURL(hook).href,
    TVL_PUBLISH:published,TVL_PAIRS:pairs,TVL_OUTSIDE:outside,TVL_MARK:marker};
-  const p=spawnSync(process.execPath,[cli,'work','--peer','Linux','--id',id],{
+  const p=spawnSync(process.execPath,[fixtureCli(root),'work','--peer','Linux','--id',id],{
    env,encoding:'utf8',timeout:45000,windowsHide:true});
   assert.equal(p.status,0,p.stderr||String(p.error));
   assert.equal(fs.existsSync(marker),true,'destination ancestor swap was not attempted');
@@ -251,7 +259,7 @@ test('Windows native guardian denies pre-existing destination reparse point',
    path:source,sourceRoot:allow,name:'safe.bin',bytes:st.size,mtimeMs:st.mtimeMs,
    ino:st.ino,dev:st.dev,copiedBytes:0,status:'QUEUED',createdAt:'2026-11-29T00:00:00.000Z'}));
   fs.symlinkSync(outside,pairs,'junction');
-  const p=spawnSync(process.execPath,[cli,'work','--peer','Linux','--id',id],{
+  const p=spawnSync(process.execPath,[fixtureCli(root),'work','--peer','Linux','--id',id],{
    env:{...process.env,COMMANDER_TRANSFER_HOME:root},encoding:'utf8',timeout:45000,windowsHide:true});
   assert.notEqual(p.status,0,'unsafe initial Windows reparse point must be rejected');
   const j=JSON.parse(fs.readFileSync(record,'utf8'));
@@ -281,7 +289,7 @@ test('Windows forged guard acknowledgement without a locked guardian is rejected
    ino:st.ino,dev:st.dev,copiedBytes:0,status:'QUEUED',createdAt:'2026-11-29T00:00:00.000Z'}));
   fs.symlinkSync(outside,pairs,'junction');
   const env={...process.env,COMMANDER_TRANSFER_HOME:root,CTMESH_GUARD_HELD:'1'};
-  const run=()=>spawnSync(process.execPath,[cli,'work','--peer','Linux','--id',id],{
+  const run=()=>spawnSync(process.execPath,[fixtureCli(root),'work','--peer','Linux','--id',id],{
    env,encoding:'utf8',timeout:15000,windowsHide:true});
   let p=run();
   assert.notEqual(p.status,0,'a forged environment acknowledgement bypassed the native supervisor');
