@@ -166,3 +166,35 @@ test('destination ancestor swap at publication cannot redirect output outside pa
    assert.deepEqual(fs.readFileSync(src),bytes,'original source changed');
   }finally{fs.rmSync(base,{recursive:true,force:true});}
 });
+test('Linux resumed publish must never write a manifest through swapped destination ancestry',{skip:process.platform!=='linux'},()=>{
+ const base=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-durable-recovery-race-'));
+ try{
+  const root=path.join(base,'transfer-root'),peer='Linux',id='recover-qa-001';
+  const jobs=path.join(root,'jobs',peer),staging=path.join(root,'staging',peer);
+  const destination=path.join(root,'pairs',peer,'transfers',id);
+  const outside=path.join(base,'outside',id),allow=path.join(base,'allowed'),source=path.join(allow,'safe.bin');
+  fs.mkdirSync(jobs,{recursive:true});fs.mkdirSync(staging,{recursive:true});
+  fs.mkdirSync(destination,{recursive:true});fs.mkdirSync(outside,{recursive:true});fs.mkdirSync(allow,{recursive:true});
+  const legit=Buffer.from('QA_TRUSTED_ORIGINAL_PAYLOAD'),forged=Buffer.alloc(legit.length,0x58);
+  fs.writeFileSync(source,legit);fs.writeFileSync(path.join(destination,'payload.bin'),legit);
+  fs.writeFileSync(path.join(outside,'payload.bin'),forged);
+  const st=fs.statSync(source),record=path.join(jobs,id+'.json');
+  fs.writeFileSync(record,JSON.stringify({schema:'ctmesh-durable-v1',id,peer,from:'PC',
+   path:source,sourceRoot:allow,name:'safe.bin',bytes:st.size,mtimeMs:st.mtimeMs,
+   ino:st.ino,dev:st.dev,copiedBytes:st.size,status:'FAILED',createdAt:'2026-11-29T00:00:00.000Z'}));
+  const manifest=path.join(destination,'manifest.json'),hook=path.join(base,'recovery-hook.mjs');
+  fs.writeFileSync(hook,"import fs from 'node:fs';\n"+
+   "const orig=fs.writeFileSync.bind(fs);let hit=false;\n"+
+   "fs.writeFileSync=(f,data,opts)=>{if(!hit&&(String(f)===process.env.TVL_MANIFEST||/^\\/proc\\/self\\/fd\\/\\d+\\/manifest\\.json$/.test(String(f)))){hit=true;fs.renameSync(process.env.TVL_DEST,process.env.TVL_DEST+'.old');fs.symlinkSync(process.env.TVL_OUTSIDE,process.env.TVL_DEST,'dir');}return orig(f,data,opts);};\n");
+  const p=spawnSync(process.execPath,['--import',hook,cli,'work','--peer',peer,'--id',id],{
+   encoding:'utf8',timeout:15000,env:{...process.env,COMMANDER_TRANSFER_HOME:root,
+   TVL_MANIFEST:manifest,TVL_DEST:destination,TVL_OUTSIDE:outside}});
+  assert.equal(p.status,0,p.stderr||String(p.error));
+  assert.equal(fs.lstatSync(destination).isSymbolicLink(),true,'synthetic recovery-time swap did not execute');
+  assert.equal(fs.existsSync(path.join(outside,'manifest.json')),false,
+   'recovery wrote a forged manifest outside the approved root');
+  const job=JSON.parse(fs.readFileSync(record,'utf8'));
+  assert.equal(job.status,'FAILED','swapped recovery destination must fail closed');
+  assert.deepEqual(fs.readFileSync(source),legit,'original source changed');
+ }finally{fs.rmSync(base,{recursive:true,force:true});}
+});

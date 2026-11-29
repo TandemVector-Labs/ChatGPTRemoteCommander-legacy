@@ -143,7 +143,7 @@ function hash(file){
 function noExistingArtifact(p){assertion(!fs.existsSync(p.destination),'TRANSFER_ALREADY_PUBLISHED');}
 // Keep both ends of a Linux publication inside directories opened relative to the
 // same root descriptor. A final-component O_NOFOLLOW is insufficient for parents.
-function openPublicationPaths(p,pinnedDirectories){
+function openPublicationPaths(p,pinnedDirectories,{recovery=false}={}){
  const normalPayload=path.join(p.destination,'payload.bin');
  const normalManifest=path.join(p.destination,'manifest.json');
  if(process.platform!=='linux'){
@@ -151,11 +151,14 @@ function openPublicationPaths(p,pinnedDirectories){
   if(fs.existsSync(p.destination)){
    const entry=fs.lstatSync(p.destination);
    assertion(entry.isDirectory()&&!entry.isSymbolicLink(),'TRANSFER_PUBLICATION_PATH_UNSAFE');
-   assertion(fs.readdirSync(p.destination).length===0,'TRANSFER_ALREADY_PUBLISHED');
-  }else fs.mkdirSync(p.destination,{recursive:false});
+   if(!recovery)assertion(fs.readdirSync(p.destination).length===0,'TRANSFER_ALREADY_PUBLISHED');
+  }else{
+   assertion(!recovery,'PUBLISHED_PAYLOAD_MISSING');
+   fs.mkdirSync(p.destination,{recursive:false});
+  }
   return {payload:normalPayload,manifest:normalManifest,close:()=>{}};
  }
- assertion(pinnedDirectories.length===3,'STAGING_DESCRIPTOR_MISSING');
+ assertion(pinnedDirectories.length>=(recovery?1:3),'STAGING_DESCRIPTOR_MISSING');
  const peer=path.basename(p.stageDir),id=path.basename(p.record,'.json');
  assertion(peers.includes(peer)&&re.test(id),'INVALID_TRANSFER_ID_OR_PEER');
  const owned=[];
@@ -164,13 +167,16 @@ function openPublicationPaths(p,pinnedDirectories){
   let parent=pinnedDirectories[0];
   for(const component of ['pairs',peer,'transfers',id]){
    const child='/proc/self/fd/'+parent+'/'+component;
-   try{fs.mkdirSync(child,{mode:0o700});}catch(e){if(e.code!=='EEXIST')throw e;}
+   if(!recovery){try{fs.mkdirSync(child,{mode:0o700});}catch(e){if(e.code!=='EEXIST')throw e;}}
    const fd=fs.openSync(child,flags);
    owned.push(fd);
    parent=fd;
   }
   const directory='/proc/self/fd/'+parent;
-  assertion(fs.readdirSync(directory).length===0,'TRANSFER_ALREADY_PUBLISHED');
+  const entries=fs.readdirSync(directory);
+  if(recovery){
+   assertion(entries.includes('payload.bin')&&entries.every(x=>x==='payload.bin'||x==='manifest.json'),'PUBLISHED_RECOVERY_DIR_UNSAFE');
+  }else assertion(entries.length===0,'TRANSFER_ALREADY_PUBLISHED');
   return {payload:directory+'/payload.bin',manifest:directory+'/manifest.json',
    close:()=>{for(const fd of owned.reverse())fs.closeSync(fd);}};
  }catch(error){
@@ -188,17 +194,32 @@ function copyJob(p,j){
  fs.mkdirSync(p.stageDir,{recursive:true});
  const source=checkInput(j);
  const existingPayload=path.join(p.destination,'payload.bin');
- const existingManifest=path.join(p.destination,'manifest.json');
  if(fs.existsSync(existingPayload)){
-  assertion(fs.lstatSync(existingPayload).isFile(),'PUBLISHED_PAYLOAD_INVALID');
-  const verified=hash(source);
-  assertion(hash(existingPayload)===verified,'PUBLISHED_PAYLOAD_HASH_MISMATCH');
-  const expected={schema:'ctmesh-v1',id:j.id,from:j.from,to:j.peer,name:j.name,bytes:j.bytes,sha256:verified,createdAt:j.createdAt};
-  if(fs.existsSync(existingManifest)){
-    const m=JSON.parse(fs.readFileSync(existingManifest,'utf8'));
+  const pinnedDirectories=[];
+  let publication;
+  try{
+   if(process.platform==='linux'){
+    const flags=fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW;
+    pinnedDirectories.push(fs.openSync(root,flags));
+   }
+   publication=openPublicationPaths(p,pinnedDirectories,{recovery:true});
+   const entry=fs.lstatSync(publication.payload);
+   assertion(entry.isFile()&&!entry.isSymbolicLink(),'PUBLISHED_PAYLOAD_INVALID');
+   const verified=hash(source);
+   assertion(hash(publication.payload)===verified,'PUBLISHED_PAYLOAD_HASH_MISMATCH');
+   assertPublicationScope(p,publication);
+   const expected={schema:'ctmesh-v1',id:j.id,from:j.from,to:j.peer,name:j.name,bytes:j.bytes,sha256:verified,createdAt:j.createdAt};
+   if(fs.existsSync(publication.manifest)){
+    const m=JSON.parse(fs.readFileSync(publication.manifest,'utf8'));
     assertion(JSON.stringify(m)===JSON.stringify(expected),'PUBLISHED_MANIFEST_DIFFERENT');
-  }else{fs.writeFileSync(existingManifest,JSON.stringify(expected)+'\n',{flag:'wx',mode:0o600});}
-  j.sha256=verified;j.copiedBytes=j.bytes;j.status='PUBLISHED';save(p,j);return;
+   }else{fs.writeFileSync(publication.manifest,JSON.stringify(expected)+'\n',{flag:'wx',mode:0o600});}
+   assertion(hash(publication.payload)===verified,'PUBLISHED_PAYLOAD_HASH_MISMATCH');
+   assertPublicationScope(p,publication);
+   j.sha256=verified;j.copiedBytes=j.bytes;j.status='PUBLISHED';save(p,j);return;
+  }finally{
+   if(publication)publication.close();
+   for(const fd of pinnedDirectories.reverse())fs.closeSync(fd);
+  }
  }
  const {input,out,partPath,pinnedDirectories}=openValidatedCopyHandles(source,p,j);
  try{
