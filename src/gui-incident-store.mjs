@@ -22,7 +22,30 @@ const defaultFile=()=>{
 export function createGuiInputIncidentStore({file=defaultFile(),now=()=>new Date().toISOString(),id=()=>randomUUID()}={}){
   if(!path.isAbsolute(file))throw fail('GUI_INCIDENT_PATH_INVALID');
   const folder=path.dirname(file);
+  // A safe final folder name is insufficient: an earlier path component can
+  // redirect private native-input evidence outside the enrolled state tree.
+  // Inspect *every* existing ancestor before any write, and again after mkdir.
+  // This is a fail-closed structural check, not an atomic ACL/TOCTOU guarantee.
+  async function assertLocalStorageAncestors({allowMissing=false}={}){
+    const root=path.parse(folder).root;
+    const relative=path.relative(root,folder);
+    if(!root||relative.startsWith('..')||path.isAbsolute(relative))
+      throw fail('GUI_INCIDENT_STORAGE_UNAVAILABLE');
+    let current=root;
+    for(const segment of ['',...relative.split(path.sep).filter(Boolean)]){
+      if(segment)current=path.join(current,segment);
+      let st;
+      try{st=await fs.lstat(current);}
+      catch(e){
+        if(allowMissing&&e?.code==='ENOENT')continue;
+        throw fail('GUI_INCIDENT_STORAGE_UNAVAILABLE');
+      }
+      if(!st.isDirectory()||st.isSymbolicLink())
+        throw fail('GUI_INCIDENT_STORAGE_UNAVAILABLE');
+    }
+  }
   async function pending(){
+    await assertLocalStorageAncestors({allowMissing:true});
     let st;
     try{st=await fs.lstat(file);}
     catch(e){if(e.code==='ENOENT')return null;throw fail('GUI_INCIDENT_STORAGE_UNAVAILABLE');}
@@ -43,7 +66,9 @@ export function createGuiInputIncidentStore({file=defaultFile(),now=()=>new Date
     const prior=await pending();
     if(prior)throw fail('GUI_INCIDENT_UNRESOLVED');
     try{
+      await assertLocalStorageAncestors({allowMissing:true});
       await fs.mkdir(folder,{recursive:true,mode:0o700});
+      await assertLocalStorageAncestors();
       const dir=await fs.lstat(folder);
       if(!dir.isDirectory()||dir.isSymbolicLink())throw fail('GUI_INCIDENT_STORAGE_UNAVAILABLE');
       const record={schema:SCHEMA,status:'PENDING_NATIVE_EFFECT',tool,id:id(),startedUtc:now()};
@@ -62,7 +87,7 @@ export function createGuiInputIncidentStore({file=defaultFile(),now=()=>new Date
     if(!handle||typeof handle.id!=='string')throw fail('GUI_INCIDENT_HANDLE_INVALID');
     const prior=await pending();
     if(!prior||prior.id!==handle.id||prior.tool!==handle.tool)throw fail('GUI_INCIDENT_RESOLUTION_MISMATCH');
-    try{await fs.unlink(file);}catch{throw fail('GUI_INCIDENT_STORAGE_UNAVAILABLE');}
+    try{await assertLocalStorageAncestors();await fs.unlink(file);}catch{throw fail('GUI_INCIDENT_STORAGE_UNAVAILABLE');}
   }
   return {pending,begin,resolve};
 }
