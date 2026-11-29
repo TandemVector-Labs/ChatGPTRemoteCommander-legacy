@@ -968,7 +968,11 @@ try{
   $report.ref=$ref;$report.commit=$stage.Commit;$report.version=$stage.Version
   $script:QualificationCommit=$stage.Commit
   $currentStatus=$null
-  try{$currentStatus=Invoke-Mcp 47831 'system_status'}catch{}
+  # A NoPromote qualification may run on an owner machine with a live Core
+  # listener. It must not read that unrelated global port as its prestate.
+  if(-not $NoPromote){
+    try{$currentStatus=Invoke-Mcp 47831 'system_status'}catch{}
+  }
   if(-not $Force -and $currentStatus -and (Test-VersionGreater ([string]$currentStatus.version) $stage.Version)){
     $report.status='NEWER_CURRENT';$report.currentVersion=[string]$currentStatus.version;$report.completedAt=(Get-Date).ToUniversalTime().ToString('o')
     Atomic-Json $ResultFile $report
