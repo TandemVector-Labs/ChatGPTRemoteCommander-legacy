@@ -7,11 +7,21 @@ import crypto from 'node:crypto';
 import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 process.umask(0o077);
-const root=path.resolve(process.env.COMMANDER_TRANSFER_HOME||(
- process.platform==='win32'?path.join(process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData','Local'),'CommanderTransferPilot'):path.join(os.homedir(),'.local','share','commander-transfer-pilot')));
+const [command,...args]=process.argv.slice(2);
+// The installed durable CLI is stored directly inside the Core-approved pilot
+// root. Bind all file operations to that installation, not to an arbitrary
+// COMMANDER_TRANSFER_HOME inherited by a child or supplied to standalone CLI.
+// A source-checkout candidate may still answer capability probes before install.
+const root=fs.realpathSync.native(path.dirname(fileURLToPath(import.meta.url)));
+if(command!=='capabilities'&&process.env.COMMANDER_TRANSFER_HOME!==undefined){
+ const declared=process.env.COMMANDER_TRANSFER_HOME;
+ const resolved=path.isAbsolute(declared)?path.resolve(declared):'';
+ const same=process.platform==='win32'
+  ?resolved.toLowerCase()===root.toLowerCase():resolved===root;
+ if(!same)throw Error('TRANSFER_ROOT_DECLARATION_MISMATCH');
+}
 const peers=['PC','Linux','EmadServer','Amirreza'];
 const re=/^[a-zA-Z0-9][a-zA-Z0-9._-]{2,90}$/;
-const [command,...args]=process.argv.slice(2);
 const opt=k=>{const i=args.indexOf('--'+k);return i<0?undefined:args[i+1];};
 const assertion=(test,code)=>{if(!test)throw Error(code);};
 const within=(file,base)=>{const rel=path.relative(base,file);return rel===''||(rel!=='..'&&!rel.startsWith('..'+path.sep)&&!path.isAbsolute(rel));};
