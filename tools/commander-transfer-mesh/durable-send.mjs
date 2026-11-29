@@ -87,6 +87,32 @@ function checkInput(j){
  assertion(st.size===j.bytes&&st.mtimeMs===j.mtimeMs&&st.ino===j.ino&&st.dev===j.dev,'SOURCE_CHANGED');
  return input;
 }
+// Verify the exact OS-opened handles, not just paths checked before open.
+// O_NOFOLLOW rejects Linux symlink swaps; inode/dev comparisons guard other hosts.
+function openValidatedCopyHandles(source,p,j){
+ let input,out;
+ try{
+  const before=fs.existsSync(p.part)?fs.lstatSync(p.part):null;
+  assertion(!before||(before.isFile()&&!before.isSymbolicLink()),'BAD_PARTIAL_FILE');
+  const nofollow=fs.constants.O_NOFOLLOW||0;
+  input=fs.openSync(source,fs.constants.O_RDONLY|nofollow);
+  const actual=fs.fstatSync(input);
+  assertion(actual.isFile()&&actual.size===j.bytes&&actual.dev===j.dev
+    &&actual.ino===j.ino&&actual.mtimeMs===j.mtimeMs,'SOURCE_CHANGED_AFTER_OPEN');
+  const flags=fs.constants.O_RDWR|nofollow|
+    (before?0:(fs.constants.O_CREAT|fs.constants.O_EXCL));
+  out=fs.openSync(p.part,flags,0o600);
+  const opened=fs.fstatSync(out);
+  assertion(opened.isFile()&&opened.nlink===1
+    &&(!before||(opened.dev===before.dev&&opened.ino===before.ino)),
+    'BAD_PARTIAL_FILE');
+  return {input,out};
+ }catch(error){
+  if(out!==undefined)fs.closeSync(out);
+  if(input!==undefined)fs.closeSync(input);
+  throw error;
+ }
+}
 const running=pid=>{if(!Number.isInteger(pid)||pid<=0)return false;try{process.kill(pid,0);return true;}catch(e){return e.code==='EPERM';}};
 function launch(p){
  const child=spawn(process.execPath,[fileURLToPath(import.meta.url),'work','--peer',path.basename(p.jobDir),'--id',path.basename(p.record,'.json')],{
@@ -117,9 +143,7 @@ function copyJob(p,j){
   }else{fs.writeFileSync(existingManifest,JSON.stringify(expected)+'\n',{flag:'wx',mode:0o600});}
   j.sha256=verified;j.copiedBytes=j.bytes;j.status='PUBLISHED';save(p,j);return;
  }
- if(fs.existsSync(p.part))assertion(fs.lstatSync(p.part).isFile()&&!fs.lstatSync(p.part).isSymbolicLink(),'BAD_PARTIAL_FILE');
- const input=fs.openSync(source,'r');
- const out=fs.openSync(p.part,fs.existsSync(p.part)?'r+':'wx+',0o600);
+ const {input,out}=openValidatedCopyHandles(source,p,j);
  let offset=fs.fstatSync(out).size;
  assertion(offset<=j.bytes,'PARTIAL_TOO_LARGE');
  const buf=Buffer.allocUnsafe(4*1024*1024);
