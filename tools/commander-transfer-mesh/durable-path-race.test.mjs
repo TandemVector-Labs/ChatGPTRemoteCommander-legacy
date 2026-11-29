@@ -227,7 +227,8 @@ test('Windows native directory guardian holds ancestry during published payload 
    "fs.renameSync=(a,b)=>{if(!triggered&&String(b).toLowerCase()===process.env.TVL_PUBLISH.toLowerCase()){triggered=true;fs.writeFileSync(process.env.TVL_MARK,'attempted');orig(process.env.TVL_PAIRS,process.env.TVL_PAIRS+'.old');fs.symlinkSync(process.env.TVL_OUTSIDE,process.env.TVL_PAIRS,'junction');}return orig(a,b);};\n");
   const env={...process.env,COMMANDER_TRANSFER_HOME:root,
    NODE_OPTIONS:'--import='+pathToFileURL(hook).href,
-   TVL_PUBLISH:published,TVL_PAIRS:pairs,TVL_OUTSIDE:outside,TVL_MARK:marker};
+   TVL_PUBLISH:path.join(fs.realpathSync.native(root),'pairs','Linux','transfers',id,'payload.bin'),
+   TVL_PAIRS:pairs,TVL_OUTSIDE:outside,TVL_MARK:marker};
   const p=spawnSync(process.execPath,[installedCli(root),'work','--peer','Linux','--id',id],{
    env,encoding:'utf8',timeout:45000,windowsHide:true});
   assert.equal(p.status,0,p.stderr||String(p.error));
@@ -377,7 +378,7 @@ test('Windows guardian rejects exact manifest-time junction replacement without 
   const p=spawnSync(process.execPath,[installedCli(root),'work','--peer',peer,'--id',id],{
    env:{...process.env,COMMANDER_TRANSFER_HOME:root,
     NODE_OPTIONS:'--import='+pathToFileURL(hook).href,
-    TVL_MANIFEST:path.join(destination,'manifest.json'),
+    TVL_MANIFEST:path.join(fs.realpathSync.native(root),'pairs',peer,'transfers',id,'manifest.json'),
     TVL_DEST:destination,TVL_OUTSIDE:outside,TVL_MARK:marker},
    encoding:'utf8',timeout:45000,windowsHide:true});
   assert.equal(p.error,undefined,String(p.error||''));
