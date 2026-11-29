@@ -349,6 +349,27 @@ function windowsGuardedWork(p){
   throw error;
  }
 }
+// An environment variable alone cannot attest that the native Windows lease
+// supervisor is holding the ancestry. The supervisor exclusively locks a
+// per-job marker for its full lifetime, so a normal unguarded child must fail
+// closed rather than trust CTMESH_GUARD_HELD. This is NOT identity/ACL
+// isolation against arbitrary code running as the same account.
+function assertWindowsGuardianLease(p){
+ assertion(process.platform==='win32','WINDOWS_GUARD_PLATFORM_INVALID');
+ const marker=path.join(p.jobDir,path.basename(p.record,'.json')+'.guard');
+ let st;
+ try{st=fs.lstatSync(marker);}catch{throw Error('WINDOWS_DIRECTORY_GUARD_LEASE_UNVERIFIED');}
+ assertion(st.isFile()&&!st.isSymbolicLink()&&st.nlink===1,'WINDOWS_DIRECTORY_GUARD_LEASE_UNVERIFIED');
+ let error=null;
+ try{
+  const fd=fs.openSync(marker,fs.constants.O_RDONLY);
+  fs.closeSync(fd);
+ }catch(e){error=e;}
+ // Only an actual Windows sharing violation observed with an exclusive
+ // FileShare.None handle is accepted. An existing/unlocked marker and ACL
+ // access denial must never count as a valid native guardian.
+ assertion(error?.code==='EBUSY','WINDOWS_DIRECTORY_GUARD_LEASE_UNVERIFIED');
+}
 function waitPreviousWindowsLease(p){
  if(process.platform!=='win32')return;
  const marker=path.join(p.jobDir,path.basename(p.record,'.json')+'.guard');
@@ -435,7 +456,10 @@ try{
     }
     throw error;
    }
-  }else worker(p);
+  }else{
+   if(process.platform==='win32')assertWindowsGuardianLease(p);
+   worker(p);
+  }
  }
  else if(command==='job-status'){
   reply(summary(inspect(p)));
