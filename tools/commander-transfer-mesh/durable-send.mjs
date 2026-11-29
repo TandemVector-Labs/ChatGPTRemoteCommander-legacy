@@ -91,8 +91,21 @@ function checkInput(j){
 // O_NOFOLLOW rejects Linux symlink swaps; inode/dev comparisons guard other hosts.
 function openValidatedCopyHandles(source,p,j){
  let input,out;
+ const pinnedDirectories=[];
  try{
-  const before=fs.existsSync(p.part)?fs.lstatSync(p.part):null;
+  let partPath=p.part;
+  if(process.platform==='linux'){
+    // Resolve each staging child relative to its pinned parent descriptor.
+    // O_NOFOLLOW on the last component alone does not protect ancestors.
+    const dflags=fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW;
+    const rootFd=fs.openSync(root,dflags);pinnedDirectories.push(rootFd);
+    const stageFd=fs.openSync('/proc/self/fd/'+rootFd+'/staging',dflags);pinnedDirectories.push(stageFd);
+    const peer=path.basename(p.stageDir);
+    assertion(peers.includes(peer),'STAGING_PEER_INVALID');
+    const peerFd=fs.openSync('/proc/self/fd/'+stageFd+'/'+peer,dflags);pinnedDirectories.push(peerFd);
+    partPath='/proc/self/fd/'+peerFd+'/'+path.basename(p.part);
+  }
+  const before=fs.existsSync(partPath)?fs.lstatSync(partPath):null;
   assertion(!before||(before.isFile()&&!before.isSymbolicLink()),'BAD_PARTIAL_FILE');
   const nofollow=fs.constants.O_NOFOLLOW||0;
   input=fs.openSync(source,fs.constants.O_RDONLY|nofollow);
@@ -101,7 +114,7 @@ function openValidatedCopyHandles(source,p,j){
     &&actual.ino===j.ino&&actual.mtimeMs===j.mtimeMs,'SOURCE_CHANGED_AFTER_OPEN');
   const flags=fs.constants.O_RDWR|nofollow|
     (before?0:(fs.constants.O_CREAT|fs.constants.O_EXCL));
-  out=fs.openSync(p.part,flags,0o600);
+  out=fs.openSync(partPath,flags,0o600);
   const opened=fs.fstatSync(out);
   assertion(opened.isFile()&&opened.nlink===1
     &&(!before||(opened.dev===before.dev&&opened.ino===before.ino)),
@@ -111,6 +124,8 @@ function openValidatedCopyHandles(source,p,j){
   if(out!==undefined)fs.closeSync(out);
   if(input!==undefined)fs.closeSync(input);
   throw error;
+ }finally{
+  for(const fd of pinnedDirectories.reverse())fs.closeSync(fd);
  }
 }
 const running=pid=>{if(!Number.isInteger(pid)||pid<=0)return false;try{process.kill(pid,0);return true;}catch(e){return e.code==='EPERM';}};

@@ -1,6 +1,9 @@
 # Current release authority — 2026-10-14
 
 
+### 2026-11-29 — Linux staging ancestor-fd candidate (NO_PROMOTE)
+Previous secure-open candidate SHA256 1eb2581f171a02b567f5df64827c0347b8d0721c2a83523d24ec3ce89123cf1e remains historical. Updated source SHA256 f44b21dae5e86d673e4cc19e4a14459839f5ee1a76e4f1bf09c95295338bfd0c opens root/staging/peer with Linux procfs directory descriptors and O_NOFOLLOW on each opened staging component. A deterministic ancestor path swap produced nonsecret out-of-staging bytes before this fix (RED) and was denied in the scoped candidate (GREEN). This reduces a proven Linux path redirection but does not prove root ancestry immutable against same-UID attackers, make Windows secure, clear CodeQL, or authorize deployment. Keep Draft/NO_PROMOTE and the accepted V2 source provenance unchanged.
+
 ## 2026-11-29 — Transfer Mesh secure-open draft (NO_PROMOTE)
 The accepted two-host V2 backend remains pinned at SHA-256 3d7c740fcf8b43bfce4f3a470d286b0de6cc6c59b1aeeeef624381b74c1cca66; a byte-identical **non-executable** archival reference is stored at tools/commander-transfer-mesh/fixtures/accepted-v2-durable-send.mjs.txt. This is evidence preservation, **not** a new acceptance or an active executable. The security candidate in the Draft PR branch is independently pinned at SHA-256 1eb2581f171a02b567f5df64827c0347b8d0721c2a83523d24ec3ce89123cf1e and adds descriptor-based source/staging validation and synthetic Linux symlink-swap regressions. The existing backend-update plan/apply/rollback tests now exercise the candidate while continuing to assert accepted V2's original immutable bytes. Live deployment, independent human security approval, end-to-end TOCTOU coverage and full post-merge scans remain blocked. No automatic promotion.
 
