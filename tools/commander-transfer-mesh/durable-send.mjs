@@ -119,13 +119,12 @@ function openValidatedCopyHandles(source,p,j){
   assertion(opened.isFile()&&opened.nlink===1
     &&(!before||(opened.dev===before.dev&&opened.ino===before.ino)),
     'BAD_PARTIAL_FILE');
-  return {input,out};
+  return {input,out,partPath,pinnedDirectories};
  }catch(error){
   if(out!==undefined)fs.closeSync(out);
   if(input!==undefined)fs.closeSync(input);
-  throw error;
- }finally{
   for(const fd of pinnedDirectories.reverse())fs.closeSync(fd);
+  throw error;
  }
 }
 const running=pid=>{if(!Number.isInteger(pid)||pid<=0)return false;try{process.kill(pid,0);return true;}catch(e){return e.code==='EPERM';}};
@@ -142,6 +141,49 @@ function hash(file){
  return sha.digest('hex');
 }
 function noExistingArtifact(p){assertion(!fs.existsSync(p.destination),'TRANSFER_ALREADY_PUBLISHED');}
+// Keep both ends of a Linux publication inside directories opened relative to the
+// same root descriptor. A final-component O_NOFOLLOW is insufficient for parents.
+function openPublicationPaths(p,pinnedDirectories){
+ const normalPayload=path.join(p.destination,'payload.bin');
+ const normalManifest=path.join(p.destination,'manifest.json');
+ if(process.platform!=='linux'){
+  fs.mkdirSync(path.dirname(p.destination),{recursive:true});
+  if(fs.existsSync(p.destination)){
+   const entry=fs.lstatSync(p.destination);
+   assertion(entry.isDirectory()&&!entry.isSymbolicLink(),'TRANSFER_PUBLICATION_PATH_UNSAFE');
+   assertion(fs.readdirSync(p.destination).length===0,'TRANSFER_ALREADY_PUBLISHED');
+  }else fs.mkdirSync(p.destination,{recursive:false});
+  return {payload:normalPayload,manifest:normalManifest,close:()=>{}};
+ }
+ assertion(pinnedDirectories.length===3,'STAGING_DESCRIPTOR_MISSING');
+ const peer=path.basename(p.stageDir),id=path.basename(p.record,'.json');
+ assertion(peers.includes(peer)&&re.test(id),'INVALID_TRANSFER_ID_OR_PEER');
+ const owned=[];
+ try{
+  const flags=fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW;
+  let parent=pinnedDirectories[0];
+  for(const component of ['pairs',peer,'transfers',id]){
+   const child='/proc/self/fd/'+parent+'/'+component;
+   try{fs.mkdirSync(child,{mode:0o700});}catch(e){if(e.code!=='EEXIST')throw e;}
+   const fd=fs.openSync(child,flags);
+   owned.push(fd);
+   parent=fd;
+  }
+  const directory='/proc/self/fd/'+parent;
+  assertion(fs.readdirSync(directory).length===0,'TRANSFER_ALREADY_PUBLISHED');
+  return {payload:directory+'/payload.bin',manifest:directory+'/manifest.json',
+   close:()=>{for(const fd of owned.reverse())fs.closeSync(fd);}};
+ }catch(error){
+  for(const fd of owned.reverse())fs.closeSync(fd);
+  throw error;
+ }
+}
+function assertPublicationScope(p,publication){
+ if(process.platform!=='linux')return;
+ const pinned=fs.realpathSync.native(path.dirname(publication.payload));
+ const current=fs.realpathSync.native(p.destination);
+ assertion(pinned===current,'PUBLISH_SCOPE_CHANGED');
+}
 function copyJob(p,j){
  fs.mkdirSync(p.stageDir,{recursive:true});
  const source=checkInput(j);
@@ -158,11 +200,13 @@ function copyJob(p,j){
   }else{fs.writeFileSync(existingManifest,JSON.stringify(expected)+'\n',{flag:'wx',mode:0o600});}
   j.sha256=verified;j.copiedBytes=j.bytes;j.status='PUBLISHED';save(p,j);return;
  }
- const {input,out}=openValidatedCopyHandles(source,p,j);
- let offset=fs.fstatSync(out).size;
- assertion(offset<=j.bytes,'PARTIAL_TOO_LARGE');
- const buf=Buffer.allocUnsafe(4*1024*1024);
+ const {input,out,partPath,pinnedDirectories}=openValidatedCopyHandles(source,p,j);
  try{
+  let offset;
+  try{
+   offset=fs.fstatSync(out).size;
+   assertion(offset<=j.bytes,'PARTIAL_TOO_LARGE');
+   const buf=Buffer.allocUnsafe(4*1024*1024);
   j.status='COPYING';j.pid=process.pid;j.copiedBytes=offset;save(p,j);
   while(offset<j.bytes){
    // A cancellation is durable, not an OS-level termination of a shared process.
@@ -178,22 +222,25 @@ function copyJob(p,j){
  }finally{fs.closeSync(input);fs.closeSync(out);}
  checkInput(j);
  j.status='VERIFYING';j.copiedBytes=j.bytes;save(p,j);
- const sourceSha=hash(source),partSha=hash(p.part);
+ const sourceSha=hash(source),partSha=hash(partPath);
  assertion(sourceSha===partSha,'STAGING_HASH_MISMATCH');
  checkInput(j);
  const recent=recordRead(p);
  if(['CANCEL_REQUESTED','CANCELLED'].includes(recent.status)){j.status='CANCELLED';save(p,j);return;}
- fs.mkdirSync(path.dirname(p.destination),{recursive:true});
- if(fs.existsSync(p.destination)){
-  const entry=fs.lstatSync(p.destination);
-  assertion(entry.isDirectory()&&!entry.isSymbolicLink(),'TRANSFER_PUBLICATION_PATH_UNSAFE');
-  assertion(fs.readdirSync(p.destination).length===0,'TRANSFER_ALREADY_PUBLISHED');
- }else fs.mkdirSync(p.destination,{recursive:false});
- const payload=path.join(p.destination,'payload.bin');
- atomicRename(p.part,payload);
- const manifest={schema:'ctmesh-v1',id:j.id,from:j.from,to:j.peer,name:j.name,bytes:j.bytes,sha256:sourceSha,createdAt:j.createdAt};
- fs.writeFileSync(path.join(p.destination,'manifest.json'),JSON.stringify(manifest)+'\n',{flag:'wx',mode:0o600});
- j.sha256=sourceSha;j.status='PUBLISHED';save(p,j);
+ const publication=openPublicationPaths(p,pinnedDirectories);
+ try{
+  atomicRename(partPath,publication.payload);
+  assertion(hash(publication.payload)===sourceSha,'PUBLISHED_PAYLOAD_HASH_MISMATCH');
+  assertPublicationScope(p,publication);
+  const manifest={schema:'ctmesh-v1',id:j.id,from:j.from,to:j.peer,name:j.name,bytes:j.bytes,sha256:sourceSha,createdAt:j.createdAt};
+  fs.writeFileSync(publication.manifest,JSON.stringify(manifest)+'\n',{flag:'wx',mode:0o600});
+  assertPublicationScope(p,publication);
+  j.sha256=sourceSha;j.status='PUBLISHED';save(p,j);
+ }finally{publication.close();}
+ }finally{
+  // Pin staging ancestry until its verified payload has been published.
+  for(const fd of pinnedDirectories.reverse())fs.closeSync(fd);
+ }
 }
 function worker(p){
  let lockFd;

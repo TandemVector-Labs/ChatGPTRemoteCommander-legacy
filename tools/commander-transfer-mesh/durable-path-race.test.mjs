@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import crypto from 'node:crypto';
 const cli=fileURLToPath(new URL('./durable-send.mjs',import.meta.url));
 function race(side){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-durable-swap-'));
@@ -32,16 +33,17 @@ function race(side){
    const hook=path.join(root,'hook.mjs');
    fs.writeFileSync(hook,"import fs from 'node:fs';\n"
       +"const raw=fs.openSync.bind(fs);let swapped=false;\n"
-      +"fs.openSync=(file,flags,mode)=>{if(!swapped&&String(file)===process.env.TVL_SWAP_FILE){\n"
+      +"fs.openSync=(file,flags,mode)=>{const f=String(file);if(!swapped&&(f===process.env.TVL_SWAP_FILE||(f.startsWith('/proc/self/fd/')&&f.endsWith('/'+process.env.TVL_SWAP_BASENAME)))){\n"
       +"swapped=true;fs.unlinkSync(file);fs.symlinkSync(process.env.TVL_OUTSIDE,file);\n"
       +"}return raw(file,flags,mode);};\n");
    const p=spawnSync(process.execPath,['--import',hook,cli,'work','--peer','Linux','--id',id],{
      encoding:'utf8',timeout:15000,
      env:{...process.env,COMMANDER_TRANSFER_HOME:path.join(root,'store'),
-       TVL_SWAP_FILE:target,TVL_OUTSIDE:outside}
+       TVL_SWAP_FILE:target,TVL_SWAP_BASENAME:path.basename(target),TVL_OUTSIDE:outside}
    });
    assert.equal(p.error,undefined,String(p.error??''));
    assert.equal(p.status,0,p.stderr);
+   assert.equal(fs.lstatSync(target).isSymbolicLink(),true,'synthetic open-time swap not exercised');
    assert.equal(JSON.parse(fs.readFileSync(record,'utf8')).status,'FAILED',
      'worker must fail closed after a path-to-descriptor swap');
    assert.equal(fs.readFileSync(outside).equals(
@@ -88,4 +90,79 @@ test('staging ancestor symlink swap cannot redirect a copy outside root',{skip:p
  }finally{
    fs.rmSync(work,{recursive:true,force:true});fs.rmSync(outside,{recursive:true,force:true});
  }
+});
+test('staging ancestor swap just before publish cannot substitute forged payload',
+  {skip:process.platform!=='linux'},()=>{
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-durable-publish-race-'));
+  try{
+    const root=path.join(base,'store'),parent=path.join(root,'staging'),
+      stageDir=path.join(parent,'Linux'),jobs=path.join(root,'jobs','Linux'),
+      allowed=path.join(base,'allowed'),outside=path.join(base,'forged-stage');
+    fs.mkdirSync(stageDir,{recursive:true});fs.mkdirSync(jobs,{recursive:true});
+    fs.mkdirSync(allowed);fs.mkdirSync(path.join(outside,'Linux'),{recursive:true});
+    const id='publish-race-qa-001',source=path.join(allowed,'original.bin');
+    const original=Buffer.from('QA_LEGITIMATE_PAYLOAD_0123456789');
+    const forged=Buffer.alloc(original.length,0x58);
+    fs.writeFileSync(source,original);
+    const st=fs.statSync(source),record=path.join(jobs,id+'.json');
+    fs.writeFileSync(record,JSON.stringify({schema:'ctmesh-durable-v1',id,
+      peer:'Linux',from:'PC',path:source,sourceRoot:allowed,name:'original.bin',
+      bytes:st.size,mtimeMs:st.mtimeMs,ino:st.ino,dev:st.dev,
+      copiedBytes:0,status:'QUEUED',createdAt:'2026-11-29T00:00:00.000Z'}));
+    const part=path.join(stageDir,id+'.part');
+    const published=path.join(root,'pairs','Linux','transfers',id,'payload.bin');
+    fs.writeFileSync(path.join(outside,'Linux',id+'.part'),forged);
+    const hook=path.join(base,'publish-hook.mjs');
+    fs.writeFileSync(hook,
+      "import fs from 'node:fs';\n"+
+      "const rename=fs.renameSync.bind(fs);let hit=false;\n"+
+      "fs.renameSync=(from,to)=>{if(!hit&&(String(to)===process.env.TVL_PUBLISH||(String(to).startsWith('/proc/self/fd/')&&String(to).endsWith('/payload.bin')))){hit=true;rename(process.env.TVL_STAGE,process.env.TVL_STAGE+'.old');fs.symlinkSync(process.env.TVL_OUTSIDE,process.env.TVL_STAGE,'dir');}return rename(from,to);};\n");
+    const p=spawnSync(process.execPath,['--import',hook,cli,'work','--peer','Linux','--id',id],{
+      encoding:'utf8',timeout:15000,env:{...process.env,COMMANDER_TRANSFER_HOME:root,
+      TVL_PART:part,TVL_PUBLISH:published,TVL_STAGE:parent,TVL_OUTSIDE:outside}});
+    assert.equal(p.status,0,p.stderr||String(p.error));
+    assert.equal(fs.lstatSync(parent).isSymbolicLink(),true,'synthetic publish-time swap did not execute');
+    assert.equal(JSON.parse(fs.readFileSync(record,'utf8')).status,'PUBLISHED','normal publication must succeed');
+    assert.deepEqual(fs.readFileSync(published),original,'a forged payload was published with a legitimate manifest');
+    const manifest=JSON.parse(fs.readFileSync(path.join(path.dirname(published),'manifest.json'),'utf8'));
+    assert.equal(manifest.sha256,crypto.createHash('sha256').update(original).digest('hex'),
+      'manifest must identify original bytes');
+    assert.deepEqual(fs.readFileSync(source),original,'original source changed');
+  }finally{fs.rmSync(base,{recursive:true,force:true});}
+});
+test('destination ancestor swap at publication cannot redirect output outside pairs root',
+ {skip:process.platform!=='linux'},()=>{
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-durable-destination-race-'));
+  try{
+   const root=path.join(base,'store'),jobs=path.join(root,'jobs','Linux'),
+     stages=path.join(root,'staging','Linux'),allowed=path.join(base,'allowed');
+   const pairs=path.join(root,'pairs'),outside=path.join(base,'outside-pairs');
+   const id='destination-race-qa-001',src=path.join(allowed,'original.bin');
+   const bytes=Buffer.from('QA_NONSECRET_PUBLISH_DESTINATION');
+   fs.mkdirSync(jobs,{recursive:true});fs.mkdirSync(stages,{recursive:true});
+   fs.mkdirSync(allowed);
+   fs.mkdirSync(path.join(outside,'Linux','transfers',id),{recursive:true});
+   fs.writeFileSync(src,bytes);
+   const st=fs.statSync(src),record=path.join(jobs,id+'.json');
+   fs.writeFileSync(record,JSON.stringify({schema:'ctmesh-durable-v1',id,
+     peer:'Linux',from:'PC',path:src,sourceRoot:allowed,name:'original.bin',
+     bytes:st.size,mtimeMs:st.mtimeMs,ino:st.ino,dev:st.dev,
+     copiedBytes:0,status:'QUEUED',createdAt:'2026-11-29T00:00:00.000Z'}));
+   const published=path.join(pairs,'Linux','transfers',id,'payload.bin');
+   const external=path.join(outside,'Linux','transfers',id,'payload.bin');
+   const hook=path.join(base,'destination-hook.mjs');
+   fs.writeFileSync(hook,
+     "import fs from 'node:fs';\n"+
+     "const orig=fs.renameSync.bind(fs);let hit=false;\n"+
+     "fs.renameSync=(a,b)=>{if(!hit&&(String(b)===process.env.TVL_PUBLISH||/^\\/proc\\/self\\/fd\\/\\d+\\/payload\\.bin$/.test(String(b)))){hit=true;orig(process.env.TVL_PAIRS,process.env.TVL_PAIRS+'.old');fs.symlinkSync(process.env.TVL_OUTSIDE,process.env.TVL_PAIRS,'dir');}return orig(a,b);};\n");
+   const p=spawnSync(process.execPath,['--import',hook,cli,'work','--peer','Linux','--id',id],{
+     encoding:'utf8',timeout:15000,env:{...process.env,COMMANDER_TRANSFER_HOME:root,
+      TVL_PUBLISH:published,TVL_PAIRS:pairs,TVL_OUTSIDE:outside}});
+   assert.equal(p.status,0,p.stderr||String(p.error));
+   assert.equal(fs.lstatSync(pairs).isSymbolicLink(),true,'synthetic destination ancestor swap did not execute');
+   assert.equal(fs.existsSync(external),false,'payload was written outside the approved pairs root');
+   const job=JSON.parse(fs.readFileSync(record,'utf8'));
+   assert.equal(job.status,'FAILED','swapped destination ancestry must fail closed');
+   assert.deepEqual(fs.readFileSync(src),bytes,'original source changed');
+  }finally{fs.rmSync(base,{recursive:true,force:true});}
 });
