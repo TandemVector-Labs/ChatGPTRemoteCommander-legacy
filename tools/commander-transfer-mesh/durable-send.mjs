@@ -15,7 +15,13 @@ const [command,...args]=process.argv.slice(2);
 const root=fs.realpathSync.native(path.dirname(fileURLToPath(import.meta.url)));
 if(command!=='capabilities'&&process.env.COMMANDER_TRANSFER_HOME!==undefined){
  const declared=process.env.COMMANDER_TRANSFER_HOME;
- const resolved=path.isAbsolute(declared)?path.resolve(declared):'';
+ let resolved='';
+ if(path.isAbsolute(declared)){
+  // Windows may supply an 8.3 short alias (RUNNER~1) for the installed
+  // directory. Comparing its raw spelling to the native-canonical script
+  // location fails for the same object. Never USE the declaration as a root.
+  try{resolved=fs.realpathSync.native(path.resolve(declared));}catch{}
+ }
  const same=process.platform==='win32'
   ?resolved.toLowerCase()===root.toLowerCase():resolved===root;
  if(!same)throw Error('TRANSFER_ROOT_DECLARATION_MISMATCH');

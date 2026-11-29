@@ -14,7 +14,7 @@ const acceptedV2=path.join(path.dirname(fileURLToPath(import.meta.url)),
   'fixtures','accepted-v2-durable-send.mjs.txt');
 const shaFile=file=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const expectedCandidate='3d7c740fcf8b43bfce4f3a470d286b0de6cc6c59b1aeeeef624381b74c1cca66';
-const hardenedCandidate='11141eeb300142b55460a43f559cb20d8e6d5c6c00b0c09e9602773a46fb3c2d';
+const hardenedCandidate='9d66706e15dd9023e110b32b3c5f0631dcd9d4875952e6414e7a7cf304570680';
 const proc=(...args)=>spawnSync(process.execPath,[tool,...args],{encoding:'utf8',timeout:15000,windowsHide:true});
 function fixture(callback){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-r16-backend-tx-'));

@@ -307,6 +307,26 @@ test('Windows forged guard acknowledgement without a locked guardian is rejected
  }
 });
 
+test('installed backend accepts a canonical alias only for its actual installed root',()=>{
+ const base=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-durable-root-alias-'));
+ try{
+  const owner=path.join(base,'owner'),alias=path.join(base,'owner-alias');
+  fs.mkdirSync(owner);fs.symlinkSync(owner,alias,process.platform==='win32'?'junction':'dir');
+  const backend=installedCli(owner);
+  assert.notEqual(path.resolve(alias).toLowerCase(),path.resolve(owner).toLowerCase());
+  assert.equal(fs.realpathSync.native(alias).toLowerCase(),fs.realpathSync.native(owner).toLowerCase());
+  const p=spawnSync(process.execPath,[backend,'job-status','--peer','Linux',
+   '--id','alias-job-qa-001'],{
+    env:{...process.env,COMMANDER_TRANSFER_HOME:alias},
+    encoding:'utf8',timeout:15000,windowsHide:true});
+  assert.notEqual(p.status,0,'synthetic job must be absent');
+  assert.doesNotMatch(p.stderr,/TRANSFER_ROOT_DECLARATION_MISMATCH/,
+   'canonical alias of installed root was wrongly rejected');
+  assert.match(p.stderr,/ENOENT/,'accepted canonical root should search its own absent job record');
+  assert.equal(fs.existsSync(path.join(owner,'jobs')),false,'alias check must not mutate root');
+ }finally{fs.rmSync(base,{recursive:true,force:true,maxRetries:30,retryDelay:100});}
+});
+
 test('installed backend rejects environment override into a different data root',()=>{
  const base=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-durable-root-binding-'));
  try{
