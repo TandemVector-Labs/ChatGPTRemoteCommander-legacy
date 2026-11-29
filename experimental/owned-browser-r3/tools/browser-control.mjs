@@ -9,6 +9,16 @@ import {closeOwnedBrowser} from '../src/graceful-browser-close.mjs';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const safeCode=e=>/^[A-Z][A-Z0-9_]{1,79}$/.test(e?.browserCode??e?.message??'')?(e.browserCode??e.message):'BROWSER_NATIVE_FAILED';
 const fail=code=>Object.assign(new Error(code),{browserCode:code});
+function serializePageValue(value){
+  const literal=JSON.stringify(value);
+  if(typeof literal!=='string')throw fail('BROWSER_INPUT_INVALID');
+  // Escape script-breaking HTML delimiters and JS line separators AFTER JSON encoding.
+  // Based on CodeQL js/bad-code-sanitization; preserve the original string's JS value.
+  return literal.replace(/</g,'\\u003c')
+    .replace(/>/g,'\\u003e')
+    .replace(/\u2028/g,'\\u2028')
+    .replace(/\u2029/g,'\\u2029');
+}
 const redactUrl=value=>{
  try{
   const u=new URL(String(value));
@@ -20,28 +30,33 @@ const redactUrl=value=>{
  }catch{return {url:null,queryRedacted:false,fragmentRedacted:false,schemeRedacted:false};}
 };
 const exists=p=>{try{return fs.statSync(p).isFile();}catch{return false;}};
-function which(name){
- const exts=process.platform==='win32'?['.exe','.cmd','']:[''];
- for(const dir of String(process.env.PATH??'').split(path.delimiter).filter(Boolean)){
-  for(const ext of exts){const p=path.join(dir,name+ext);if(exists(p))return p;}
- }
- return null;
+// A JSON request cannot authorize a new executable. Candidates come from
+// fixed OS browser install locations; neither PATH nor owner env expands them.
+function browserCandidates(){
+ const candidates=process.platform==='win32' ? [
+   path.join(os.homedir(),'AppData','Local','Google','Chrome','Application','chrome.exe'),
+   path.join(os.homedir(),'AppData','Local','Microsoft','Edge','Application','msedge.exe'),
+   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+   'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+   'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+   'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+ ] : [
+   '/usr/bin/google-chrome','/usr/bin/google-chrome-stable',
+   '/usr/bin/chromium','/usr/bin/chromium-browser','/usr/bin/microsoft-edge',
+   '/usr/bin/msedge','/opt/google/chrome/chrome','/snap/bin/chromium'
+ ];
+ return candidates.filter(exists);
+}
+function sameBrowserPath(left,right){
+ if(typeof left!=='string'||!path.isAbsolute(left))return false;
+ const a=path.resolve(left),b=path.resolve(right);
+ return process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 }
 function detectBrowser(explicit){
- if(typeof explicit==='string'&&explicit&&exists(explicit))return path.resolve(explicit);
- const candidates=[];
- if(process.platform==='win32'){
-  for(const base of [process.env.LOCALAPPDATA,process.env.PROGRAMFILES,process.env['PROGRAMFILES(X86)']].filter(Boolean)){
-   candidates.push(path.join(base,'Google','Chrome','Application','chrome.exe'));
-   candidates.push(path.join(base,'Microsoft','Edge','Application','msedge.exe'));
-  }
- }else{
-  for(const n of ['google-chrome','google-chrome-stable','chromium','chromium-browser','microsoft-edge','msedge']){
-   const p=which(n);if(p)candidates.push(p);
-  }
-  candidates.push('/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser','/usr/bin/microsoft-edge');
- }
- return candidates.find(exists)??null;
+ const approved=browserCandidates();
+ if(explicit!==undefined&&explicit!==null)
+   return approved.find(p=>sameBrowserPath(explicit,p))??null;
+ return approved[0]??null;
 }
 class Cdp {
  constructor(url){this.url=url;this.ws=null;this.seq=0;this.pending=new Map();}
@@ -125,7 +140,9 @@ async function startBrowserForRelaunch(prior,headless){
 async function startBrowser(req){
  if(browser)throw fail('BROWSER_SESSION_ALREADY_RUNNING');
  if(req.isolated!==true||req.headless!==true)throw fail('BROWSER_FIXTURE_ISOLATED_HEADLESS_ONLY');
- const executable=detectBrowser(req.executable);if(!executable)throw fail('BROWSER_EXECUTABLE_NOT_FOUND');
+ const executable=detectBrowser(req.executable);
+ if(!executable)throw fail(req.executable!==undefined&&req.executable!==null
+   ?'BROWSER_EXECUTABLE_NOT_APPROVED':'BROWSER_EXECUTABLE_NOT_FOUND');
  const profileDir=path.resolve(req.profileDir);
  const expectedRoot=process.env.SBL_PROFILE_ROOT;
  if(!expectedRoot||path.dirname(profileDir)!==path.resolve(expectedRoot)||fs.realpathSync(expectedRoot)!==path.resolve(expectedRoot)||fs.lstatSync(expectedRoot).isSymbolicLink())throw fail('BROWSER_FIXTURE_ROOT');
@@ -246,12 +263,12 @@ async function handle(req){
    return {ok:true,data,mimeType:format==='png'?'image/png':'image/jpeg',bytes:bytes.length,url:current.url,urlQueryRedacted:current.queryRedacted,urlFragmentRedacted:current.fragmentRedacted,title:await evaluate('document.title'),background:true};
   }
   case 'fill':{
-   const sel=JSON.stringify(req.selector),txt=JSON.stringify(req.text);
+   const sel=serializePageValue(req.selector),txt=serializePageValue(req.text);
    const expr=`(()=>{const el=document.querySelector(${sel});if(!el)return {ok:false,code:'BROWSER_SELECTOR_NOT_FOUND'};if(el.disabled||el.readOnly)return {ok:false,code:'BROWSER_ELEMENT_NOT_EDITABLE'};if(el.tagName==='INPUT'&&(el.type||'').toLowerCase()==='file')return {ok:false,code:'BROWSER_FILE_INPUT_NOT_ALLOWED'};const v=${txt};if(el.isContentEditable){el.textContent=v;}else if(el.tagName==='SELECT'){el.value=v;}else{const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;const set=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(set)set.call(el,v);else el.value=v;}el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return {ok:true,tag:el.tagName.toLowerCase(),type:(el.type||null)};})()`;
    const v=await evaluate(expr);if(!v?.ok)throw fail(v?.code??'BROWSER_FILL_FAILED');return {ok:true,filled:true,selector:req.selector,background:true,valueReturned:false};
   }
   case 'click':{
-   const sel=JSON.stringify(req.selector);
+   const sel=serializePageValue(req.selector);
    const expr=`(()=>{const el=document.querySelector(${sel});if(!el)return {ok:false,code:'BROWSER_SELECTOR_NOT_FOUND'};if(el.disabled)return {ok:false,code:'BROWSER_ELEMENT_DISABLED'};el.scrollIntoView({block:'center',inline:'center'});el.click();return {ok:true,tag:el.tagName.toLowerCase()};})()`;
    const v=await evaluate(expr);if(!v?.ok)throw fail(v?.code??'BROWSER_CLICK_FAILED');await sleep(50);return {ok:true,clicked:true,selector:req.selector,background:true,verificationRequired:true};
   }
@@ -259,9 +276,9 @@ async function handle(req){
    const timeout=Math.max(100,Math.min(30000,req.timeoutMs??5000)),until=Date.now()+timeout;
    while(Date.now()<until){
     let ok=false;
-    if(req.selector!==undefined){const s=JSON.stringify(req.selector);ok=await evaluate(`!!document.querySelector(${s})`);}
-    else if(req.textIncludes!==undefined){const t=JSON.stringify(req.textIncludes);ok=await evaluate(`(document.body?.innerText??'').includes(${t})`);}
-    else if(req.urlIncludes!==undefined){const u=JSON.stringify(req.urlIncludes);ok=await evaluate(`location.href.includes(${u})`);}
+    if(req.selector!==undefined){const s=serializePageValue(req.selector);ok=await evaluate(`!!document.querySelector(${s})`);}
+    else if(req.textIncludes!==undefined){const t=serializePageValue(req.textIncludes);ok=await evaluate(`(document.body?.innerText??'').includes(${t})`);}
+    else if(req.urlIncludes!==undefined){const u=serializePageValue(req.urlIncludes);ok=await evaluate(`location.href.includes(${u})`);}
     if(ok)return {ok:true,matched:true,background:true};await sleep(75);
    }
    throw fail('BROWSER_WAIT_TIMEOUT');
