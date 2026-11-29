@@ -20,8 +20,8 @@ const redactUrl=value=>{
  }catch{return {url:null,queryRedacted:false,fragmentRedacted:false,schemeRedacted:false};}
 };
 const exists=p=>{try{return fs.statSync(p).isFile();}catch{return false;}};
-// A JSON request cannot authorize a new executable. The owner launch
-// environment may pin an absolute browser file; never trust PATH discovery.
+// A JSON request cannot authorize a new executable. Candidates come from
+// fixed OS browser install locations; neither PATH nor owner env expands them.
 function browserCandidates(){
  const candidates=process.platform==='win32' ? [
    path.join(os.homedir(),'AppData','Local','Google','Chrome','Application','chrome.exe'),

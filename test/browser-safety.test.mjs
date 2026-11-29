@@ -227,3 +227,11 @@ test('R3 fixture default discovery never selects a caller-provided arbitrary bin
  if(!r.available)assert.equal(r.executable,null);
  else assert.match(r.executable,/(chrome|chromium|msedge)/i);
 });
+
+test('R3 fixture rejects relative and empty JSON executable paths',()=>{
+ for(const exe of ['chrome','./chrome','../chrome','']){
+   const r=fixtureExecutableRequest('start',exe);
+   assert.equal(r.ok,false);
+   assert.equal(r.error,'BROWSER_EXECUTABLE_NOT_APPROVED');
+ }
+});
