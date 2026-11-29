@@ -29,6 +29,7 @@ public static class TvlNativePublisherPoc {
   const uint DELETE_ACCESS=0x00010000;
   const uint FILE_TRAVERSE=0x0020;
   const uint SYNCHRONIZE=0x00100000;
+  const uint SHARE_READ=0x00000001;
   const uint SHARE_READ_WRITE=0x00000003;
   const uint OPEN_EXISTING=3;
   const uint FILE_OPEN=1;
@@ -113,25 +114,24 @@ public static class TvlNativePublisherPoc {
         using(var sha=SHA256.Create())sourceHash=BitConverter.ToString(sha.ComputeHash(input)).Replace("-","").ToLowerInvariant();
         if(sourceHash!=expectedSha)throw new InvalidOperationException("WIN_SOURCE_HASH_MISMATCH");
         input.Position=0;
-        if(recovery) {
-          using(var existingH=Relative(dest,"payload.bin",false,false,true))
-          using(var existing=new FileStream(existingH,FileAccess.Read,32768,false)) {
-            string actual;
-            using(var sha=SHA256.Create())actual=BitConverter.ToString(sha.ComputeHash(existing)).Replace("-","").ToLowerInvariant();
-            if(actual!=expectedSha)throw new InvalidOperationException("WIN_RECOVERY_PAYLOAD_HASH_MISMATCH");
+        // Hold the verified payload handle through manifest creation. Deny
+        // ordinary competing write/delete opens for staged and published data.
+        using(var payloadH=Relative(dest,"payload.bin",false,!recovery,recovery))
+        using(var payload=new FileStream(payloadH,recovery?FileAccess.Read:FileAccess.ReadWrite,32768,false)) {
+          if(!recovery) {
+            input.CopyTo(payload,65536);
+            payload.Flush(true);
+            payload.Position=0;
           }
-        }else {
-          using(var outputH=Relative(dest,"payload.bin",false,true))
-          using(var output=new FileStream(outputH,FileAccess.Write,32768,false)) {
-            input.CopyTo(output,65536);
+          string actual;
+          using(var sha=SHA256.Create())actual=BitConverter.ToString(sha.ComputeHash(payload)).Replace("-","").ToLowerInvariant();
+          if(actual!=expectedSha)throw new InvalidOperationException(recovery?"WIN_RECOVERY_PAYLOAD_HASH_MISMATCH":"WIN_OUTPUT_PAYLOAD_HASH_MISMATCH");
+          using(var manifestH=Relative(dest,"manifest.json",false,true))
+          using(var output=new FileStream(manifestH,FileAccess.Write,4096,false)) {
+            byte[] bytes=Encoding.UTF8.GetBytes(manifest);
+            output.Write(bytes,0,bytes.Length);
             output.Flush(true);
           }
-        }
-        using(var manifestH=Relative(dest,"manifest.json",false,true))
-        using(var output=new FileStream(manifestH,FileAccess.Write,4096,false)) {
-          byte[] bytes=Encoding.UTF8.GetBytes(manifest);
-          output.Write(bytes,0,bytes.Length);
-          output.Flush(true);
         }
         // Delete exact opened staging file by HANDLE, never by a potentially
         // substituted pathname. Failure after manifest stays an explicit error.
@@ -153,10 +153,10 @@ public static class TvlNativePublisherPoc {
       Marshal.StructureToPtr(us,unicodeStruct,false);
       var oa=new OBJECT_ATTRIBUTES {Length=(uint)Marshal.SizeOf(typeof(OBJECT_ATTRIBUTES)),RootDirectory=parent.DangerousGetHandle(),ObjectName=unicodeStruct,Attributes=0x40};
       IO_STATUS_BLOCK iosb;
-      var access=(directory ? FILE_READ_ATTRIBUTES|FILE_TRAVERSE|SYNCHRONIZE : (read?FILE_READ_DATA:FILE_WRITE_DATA)|FILE_READ_ATTRIBUTES|SYNCHRONIZE) | (forDelete?DELETE_ACCESS:0u);
+      var access=(directory ? FILE_READ_ATTRIBUTES|FILE_TRAVERSE|SYNCHRONIZE : (read?FILE_READ_DATA:(FILE_READ_DATA|FILE_WRITE_DATA))|FILE_READ_ATTRIBUTES|SYNCHRONIZE) | (forDelete?DELETE_ACCESS:0u);
       var flags=FILE_OPEN_REPARSE_POINT|FILE_SYNCHRONOUS_IO_NONALERT|(directory?0:FILE_NON_DIRECTORY_FILE);
       SafeFileHandle child;
-      var status=NtCreateFile(out child,access,ref oa,out iosb,IntPtr.Zero,ATTR_NORMAL,SHARE_READ_WRITE,create?FILE_CREATE:FILE_OPEN,flags,IntPtr.Zero,0);
+      var status=NtCreateFile(out child,access,ref oa,out iosb,IntPtr.Zero,ATTR_NORMAL,directory?SHARE_READ_WRITE:SHARE_READ,create?FILE_CREATE:FILE_OPEN,flags,IntPtr.Zero,0);
       if(status<0) {if(child!=null)child.Dispose();throw new InvalidOperationException("WIN_NT_OPEN_FAILED_"+((uint)status).ToString("X8")+"_"+component);}
       if(directory) VerifyDirectory(child);
       else VerifyRegularFile(child);

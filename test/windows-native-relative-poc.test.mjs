@@ -119,3 +119,36 @@ test('Windows native POC recovery refuses forged previously published bytes and 
     assert.deepEqual(fs.readFileSync(path.join(stage,id+'.part')),legit);
   }finally{fs.rmSync(base,{recursive:true,force:true,maxRetries:6,retryDelay:100});}
 });
+
+
+// A pinned file identity is insufficient if an ordinary concurrent writer
+// can change its contents between verification and manifest publication.
+for (const recover of [false,true]) {
+  test('Windows native POC rejects an already-open data writer ('+(recover?'recovery payload':'staging input')+')',
+    {skip:process.platform!=='win32'},()=>{
+    const base=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-native-writer-conflict-'));
+    let writer;
+    try {
+      const root=path.join(base,'store'),id='poc-sharing-006';
+      const stage=path.join(root,'staging','Linux'),dest=path.join(root,'pairs','Linux','transfers',id);
+      fs.mkdirSync(stage,{recursive:true});fs.mkdirSync(dest,{recursive:true});
+      const bytes=Buffer.from('QA_ONLY_PINNED_CONTENT_WRITER_CONFLICT');
+      const part=path.join(stage,id+'.part'),payload=path.join(dest,'payload.bin');
+      fs.writeFileSync(part,bytes);
+      if(recover)fs.writeFileSync(payload,bytes);
+      // Deliberately keep a writable handle open but never change any bytes.
+      writer=fs.openSync(recover?payload:part,'r+');
+      const result=run(root,id,sha(bytes),JSON.stringify({id,sha256:sha(bytes)})+'\n',{recover});
+      assert.equal(result.error,undefined,String(result.error||''));
+      assert.notEqual(result.status,0,'publication must refuse an active writer before attesting content');
+      assert.match(result.stderr,/WIN_NT_OPEN_FAILED_C0000043/);
+      assert.equal(fs.existsSync(path.join(dest,'manifest.json')),false);
+      assert.deepEqual(fs.readFileSync(part),bytes);
+      if(recover)assert.deepEqual(fs.readFileSync(payload),bytes);
+      else assert.equal(fs.existsSync(payload),false);
+    }finally{
+      if(writer!==undefined)fs.closeSync(writer);
+      fs.rmSync(base,{recursive:true,force:true,maxRetries:6,retryDelay:100});
+    }
+  });
+}
