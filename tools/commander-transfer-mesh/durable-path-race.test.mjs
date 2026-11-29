@@ -210,10 +210,13 @@ test('Windows native directory guardian holds ancestry during published payload 
  const base=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-win32-guardian-qa-'));
  const id='win-guard-race-qa-001',root=path.join(base,'store'),jobs=path.join(root,'jobs','Linux'),
   staging=path.join(root,'staging','Linux'),allow=path.join(base,'allowed'),outside=path.join(base,'outside'),
-  pairs=path.join(root,'pairs'),source=path.join(allow,'safe.bin');
+  pairs=path.join(root,'pairs'),aliasRoot=path.join(base,'short-path-alias'),source=path.join(allow,'safe.bin');
  try{
   fs.mkdirSync(jobs,{recursive:true});fs.mkdirSync(staging,{recursive:true});fs.mkdirSync(allow,{recursive:true});
   fs.mkdirSync(path.join(outside,'Linux','transfers',id),{recursive:true});
+  // Model GitHub-hosted Windows 8.3 paths: the fixture sees an alias, while
+  // the installed worker canonicalizes the real directory.
+  fs.symlinkSync(root,aliasRoot,'junction');
   const payload=Buffer.from('QA_ONLY_WINDOWS_DIRECTORY_GUARD');
   fs.writeFileSync(source,payload);const st=fs.statSync(source),record=path.join(jobs,id+'.json');
   fs.writeFileSync(record,JSON.stringify({schema:'ctmesh-durable-v1',id,peer:'Linux',from:'PC',
@@ -222,13 +225,14 @@ test('Windows native directory guardian holds ancestry during published payload 
   const published=path.join(pairs,'Linux','transfers',id,'payload.bin');
   const forged=path.join(outside,'Linux','transfers',id,'payload.bin');
   const hook=path.join(base,'hook.mjs'),marker=path.join(base,'attempted.marker');
-  fs.writeFileSync(hook,"import fs from 'node:fs';\n"+
+  fs.writeFileSync(hook,"import fs from 'node:fs';import path from 'node:path';\n"+
    "const orig=fs.renameSync.bind(fs);let triggered=false;\n"+
-   "fs.renameSync=(a,b)=>{if(!triggered&&String(b).toLowerCase()===process.env.TVL_PUBLISH.toLowerCase()){triggered=true;fs.writeFileSync(process.env.TVL_MARK,'attempted');orig(process.env.TVL_PAIRS,process.env.TVL_PAIRS+'.old');fs.symlinkSync(process.env.TVL_OUTSIDE,process.env.TVL_PAIRS,'junction');}return orig(a,b);};\n");
+   "const key=p=>{try{return fs.realpathSync.native(path.dirname(String(p))).toLowerCase()+'|'+path.basename(String(p)).toLowerCase();}catch{return null;}};\n"+
+   "fs.renameSync=(a,b)=>{const x=key(b),y=key(process.env.TVL_PUBLISH);if(!triggered&&x!==null&&x===y){triggered=true;fs.writeFileSync(process.env.TVL_MARK,'attempted');orig(process.env.TVL_PAIRS,process.env.TVL_PAIRS+'.old');fs.symlinkSync(process.env.TVL_OUTSIDE,process.env.TVL_PAIRS,'junction');}return orig(a,b);};\n");
   const env={...process.env,COMMANDER_TRANSFER_HOME:root,
    NODE_OPTIONS:'--import='+pathToFileURL(hook).href,
-   TVL_PUBLISH:path.join(fs.realpathSync.native(root),'pairs','Linux','transfers',id,'payload.bin'),
-   TVL_PAIRS:pairs,TVL_OUTSIDE:outside,TVL_MARK:marker};
+   TVL_PUBLISH:path.join(aliasRoot,'pairs','Linux','transfers',id,'payload.bin'),
+   TVL_PAIRS:path.join(aliasRoot,'pairs'),TVL_OUTSIDE:outside,TVL_MARK:marker};
   const p=spawnSync(process.execPath,[installedCli(root),'work','--peer','Linux','--id',id],{
    env,encoding:'utf8',timeout:45000,windowsHide:true});
   assert.equal(p.status,0,p.stderr||String(p.error));
@@ -240,6 +244,7 @@ test('Windows native directory guardian holds ancestry during published payload 
   assert.deepEqual(fs.readFileSync(source),payload);
  }finally{
   try{if(fs.lstatSync(pairs).isSymbolicLink())fs.unlinkSync(pairs);}catch(e){if(e.code!=='ENOENT')throw e;}
+  try{if(fs.lstatSync(aliasRoot).isSymbolicLink())fs.unlinkSync(aliasRoot);}catch(e){if(e.code!=='ENOENT')throw e;}
   fs.rmSync(base,{recursive:true,force:true,maxRetries:30,retryDelay:100});
  }
 });
