@@ -33,6 +33,11 @@ test('Windows native POC creates verified payload and exclusive manifest relativ
     const receipt=JSON.parse(p.stdout.trim());
     assert.equal(receipt.status,'QA_PUBLISHED_NOT_PRODUCTION');
     assert.equal(receipt.sha256,sha(payload));
+    // Each walk must retain its volume handle and every traversed component
+    // until the publication and stage disposition complete, even on Windows.
+    const depth=p=>1+path.relative(path.parse(p).root,p).split(path.sep).filter(Boolean).length;
+    assert.equal(receipt.pinnedDirectoryHandles,depth(stage)+depth(dest),
+      'all directory-chain handles must remain retained at publication');
     assert.deepEqual(fs.readFileSync(path.join(dest,'payload.bin')),payload);
     assert.equal(fs.readFileSync(path.join(dest,'manifest.json'),'utf8'),manifest);
     assert.equal(fs.existsSync(path.join(stage,id+'.part')),false,

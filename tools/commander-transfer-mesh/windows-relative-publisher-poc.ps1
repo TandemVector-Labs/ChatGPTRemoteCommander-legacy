@@ -84,23 +84,42 @@ public static class TvlNativePublisherPoc {
       throw new InvalidOperationException("WIN_FILE_REPARSE_OR_DIRECTORY_UNSAFE");
   }
 
-  static SafeFileHandle DirectoryWalk(string destination) {
+  // Own every verified handle for the lifetime of the operation, not just
+  // the leaf. Do not rely on incidental filesystem ancestor-rename behavior.
+  sealed class DirectoryChain : IDisposable {
+    readonly System.Collections.Generic.List<SafeFileHandle> handles =
+      new System.Collections.Generic.List<SafeFileHandle>();
+    public SafeFileHandle Leaf { get { return handles[handles.Count-1]; } }
+    public void Add(SafeFileHandle h) { handles.Add(h); }
+    public int VerifyAll() {
+      foreach(var h in handles) {
+        if(h.IsClosed)throw new InvalidOperationException("WIN_CHAIN_HANDLE_CLOSED");
+        VerifyDirectory(h);
+      }
+      return handles.Count;
+    }
+    public void Dispose() {
+      for(int i=handles.Count-1;i>=0;i--) handles[i].Dispose();
+      handles.Clear();
+    }
+  }
+  static DirectoryChain DirectoryWalk(string destination) {
     string full=Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar);
     if(!Path.IsPathRooted(full)||full.StartsWith("\\\\")) throw new InvalidOperationException("WIN_UNSUPPORTED_ROOT");
     string volume=Path.GetPathRoot(full);
     if(volume.Length!=3 || volume[1]!=':')throw new InvalidOperationException("WIN_VOLUME_ROOT_INVALID");
-    SafeFileHandle parent=CreateFile(volume,FILE_READ_ATTRIBUTES|SYNCHRONIZE,SHARE_READ_WRITE,IntPtr.Zero,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,IntPtr.Zero);
+    var chain=new DirectoryChain();
     try{
-      VerifyDirectory(parent);
-      foreach(var part in full.Substring(3).Split(new char[]{'\\'},StringSplitOptions.RemoveEmptyEntries)) {
-        var next=Relative(parent,part,true,false);
-        parent.Dispose(); parent=next;
-      }
-      return parent;
-    }catch {parent.Dispose();throw;}
+      chain.Add(CreateFile(volume,FILE_READ_ATTRIBUTES|SYNCHRONIZE,SHARE_READ_WRITE,IntPtr.Zero,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,IntPtr.Zero));
+      chain.VerifyAll();
+      foreach(var part in full.Substring(3).Split(new char[]{'\\'},StringSplitOptions.RemoveEmptyEntries))
+        chain.Add(Relative(chain.Leaf,part,true,false));
+      chain.VerifyAll();
+      return chain;
+    }catch {chain.Dispose();throw;}
   }
 
-  public static void Publish(string stageDir,string destination,string transferId,string expectedSha,string manifest,bool recovery) {
+  public static int Publish(string stageDir,string destination,string transferId,string expectedSha,string manifest,bool recovery) {
     if(!System.Text.RegularExpressions.Regex.IsMatch(transferId,@"^[a-zA-Z0-9][a-zA-Z0-9._-]{2,90}$"))
       throw new InvalidOperationException("WIN_INVALID_TRANSFER_ID");
     if(!System.Text.RegularExpressions.Regex.IsMatch(expectedSha,@"^[a-f0-9]{64}$"))
@@ -108,7 +127,7 @@ public static class TvlNativePublisherPoc {
     using(var stage=DirectoryWalk(stageDir))
     using(var dest=DirectoryWalk(destination)) {
       // All children are opened relative to verified, pinned, non-reparse handles.
-      using(var inputH=Relative(stage,transferId+".part",false,false,true,true))
+      using(var inputH=Relative(stage.Leaf,transferId+".part",false,false,true,true))
       using(var input=new FileStream(inputH,FileAccess.Read,32768,false)) {
         string sourceHash;
         using(var sha=SHA256.Create())sourceHash=BitConverter.ToString(sha.ComputeHash(input)).Replace("-","").ToLowerInvariant();
@@ -116,7 +135,7 @@ public static class TvlNativePublisherPoc {
         input.Position=0;
         // Hold the verified payload handle through manifest creation. Deny
         // ordinary competing write/delete opens for staged and published data.
-        using(var payloadH=Relative(dest,"payload.bin",false,!recovery,recovery))
+        using(var payloadH=Relative(dest.Leaf,"payload.bin",false,!recovery,recovery))
         using(var payload=new FileStream(payloadH,recovery?FileAccess.Read:FileAccess.ReadWrite,32768,false)) {
           if(!recovery) {
             input.CopyTo(payload,65536);
@@ -126,7 +145,8 @@ public static class TvlNativePublisherPoc {
           string actual;
           using(var sha=SHA256.Create())actual=BitConverter.ToString(sha.ComputeHash(payload)).Replace("-","").ToLowerInvariant();
           if(actual!=expectedSha)throw new InvalidOperationException(recovery?"WIN_RECOVERY_PAYLOAD_HASH_MISMATCH":"WIN_OUTPUT_PAYLOAD_HASH_MISMATCH");
-          using(var manifestH=Relative(dest,"manifest.json",false,true))
+          stage.VerifyAll(); dest.VerifyAll();
+          using(var manifestH=Relative(dest.Leaf,"manifest.json",false,true))
           using(var output=new FileStream(manifestH,FileAccess.Write,4096,false)) {
             byte[] bytes=Encoding.UTF8.GetBytes(manifest);
             output.Write(bytes,0,bytes.Length);
@@ -135,9 +155,11 @@ public static class TvlNativePublisherPoc {
         }
         // Delete exact opened staging file by HANDLE, never by a potentially
         // substituted pathname. Failure after manifest stays an explicit error.
+        int retainedCount=stage.VerifyAll()+dest.VerifyAll();
         FILE_DISPOSITION_INFO disposal=new FILE_DISPOSITION_INFO { DeleteFile=true };
         if(!SetFileInformationByHandle(inputH,4,ref disposal,(uint)Marshal.SizeOf(typeof(FILE_DISPOSITION_INFO))))
           throw new InvalidOperationException("WIN_STAGING_HANDLE_DELETE_FAILED_"+Marshal.GetLastWin32Error());
+        return retainedCount;
       }
     }
   }
@@ -158,15 +180,17 @@ public static class TvlNativePublisherPoc {
       SafeFileHandle child;
       var status=NtCreateFile(out child,access,ref oa,out iosb,IntPtr.Zero,ATTR_NORMAL,directory?SHARE_READ_WRITE:SHARE_READ,create?FILE_CREATE:FILE_OPEN,flags,IntPtr.Zero,0);
       if(status<0) {if(child!=null)child.Dispose();throw new InvalidOperationException("WIN_NT_OPEN_FAILED_"+((uint)status).ToString("X8")+"_"+component);}
-      if(directory) VerifyDirectory(child);
-      else VerifyRegularFile(child);
-      return child;
+      try {
+        if(directory) VerifyDirectory(child);
+        else VerifyRegularFile(child);
+        return child;
+      }catch {child.Dispose();throw;}
     }finally{
       if(unicodeStruct!=IntPtr.Zero) Marshal.FreeHGlobal(unicodeStruct);
       if(unicodeBuffer!=IntPtr.Zero) Marshal.FreeHGlobal(unicodeBuffer);
     }
   }
-  public static void PublishFromRoot(string root,string peer,string id,string expectedSha,string manifest,bool recovery) {
+  public static int PublishFromRoot(string root,string peer,string id,string expectedSha,string manifest,bool recovery) {
     if(!System.Text.RegularExpressions.Regex.IsMatch(id,@"^[a-zA-Z0-9][a-zA-Z0-9._-]{2,90}$"))
       throw new InvalidOperationException("WIN_INVALID_TRANSFER_ID");
     if(peer!="PC"&&peer!="Linux"&&peer!="EmadServer"&&peer!="Amirreza")
@@ -176,12 +200,12 @@ public static class TvlNativePublisherPoc {
     string canonicalRoot=Path.GetFullPath(root);
     string stage=Path.Combine(canonicalRoot,"staging",peer);
     string destination=Path.Combine(canonicalRoot,"pairs",peer,"transfers",id);
-    Publish(stage,destination,id,expectedSha,manifest,recovery);
+    return Publish(stage,destination,id,expectedSha,manifest,recovery);
   }
 }
 '@
 Add-Type -TypeDefinition $src -ErrorAction Stop
-[TvlNativePublisherPoc]::PublishFromRoot($Root,$Peer,$Id,$ExpectedSha,$manifest,[bool]$Recover)
+$pinnedCount=[TvlNativePublisherPoc]::PublishFromRoot($Root,$Peer,$Id,$ExpectedSha,$manifest,[bool]$Recover)
 Write-Output (ConvertTo-Json -Compress -InputObject @{
- schema='win-native-relative-poc-v1'; status=$(if($Recover){'QA_RECOVERED_NOT_PRODUCTION'}else{'QA_PUBLISHED_NOT_PRODUCTION'}); sha256=$ExpectedSha; transferId=$Id
+ schema='win-native-relative-poc-v1'; status=$(if($Recover){'QA_RECOVERED_NOT_PRODUCTION'}else{'QA_PUBLISHED_NOT_PRODUCTION'}); sha256=$ExpectedSha; transferId=$Id; pinnedDirectoryHandles=$pinnedCount
 })
