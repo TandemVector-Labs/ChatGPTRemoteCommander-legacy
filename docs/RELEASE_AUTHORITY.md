@@ -1,5 +1,10 @@
 # Current release authority — 2026-10-14
 
+
+## 2026-11-29 — Transfer Mesh secure-open draft (NO_PROMOTE)
+The accepted two-host V2 backend remains pinned at SHA-256 3d7c740fcf8b43bfce4f3a470d286b0de6cc6c59b1aeeeef624381b74c1cca66; a byte-identical **non-executable** archival reference is stored at tools/commander-transfer-mesh/fixtures/accepted-v2-durable-send.mjs.txt. This is evidence preservation, **not** a new acceptance or an active executable. The security candidate in the Draft PR branch is independently pinned at SHA-256 1eb2581f171a02b567f5df64827c0347b8d0721c2a83523d24ec3ce89123cf1e and adds descriptor-based source/staging validation and synthetic Linux symlink-swap regressions. The existing backend-update plan/apply/rollback tests now exercise the candidate while continuing to assert accepted V2's original immutable bytes. Live deployment, independent human security approval, end-to-end TOCTOU coverage and full post-merge scans remain blocked. No automatic promotion.
+
+
 ## 2026-10-14 R498 authoritative source/release delta
 
 - The latest qualified and merged `main` **source candidate** is `bf9df020cbe7943ab20548685c13f49909cb9ff9`, exact tree `5ffd0e398cf90b1140d0feb119d5613e35249df0`. Post-merge CI and Release Sync PASS. This does **not** mean released Stable.
