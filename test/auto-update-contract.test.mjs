@@ -1097,3 +1097,33 @@ test('local hardware selftest CLI admits only its fixed MCP endpoint',async t=>{
  }
  assert.equal(count,1,'denied endpoints must not issue a request');
 });
+
+test('hardware selftest keeps all RPCs on the fixed local route and refuses redirects',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-selftest-transport-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const config=path.join(dir,'config.json');
+ fs.writeFileSync(config,JSON.stringify({durableWorkflows:{enabled:true}}));
+ const seen=[];
+ let redirected=0,redirect=false;
+ const destination=await withLocalProbeServer(t,(req,res)=>{redirected++;res.end('{}');});
+ const origin=await withLocalProbeServer(t,async(req,res)=>{
+  let body='';
+  for await(const chunk of req)body+=chunk;
+  const rpc=JSON.parse(body);
+  seen.push([req.method,req.url,rpc.params.name]);
+  if(redirect){res.writeHead(302,{location:destination+'/mcp'});res.end();return;}
+  const data=rpc.params.name==='system_status'
+   ?{instance:{profile:'default'},version:'fixture',deviceName:'fixture'}
+   :{ok:true,databaseIntegrity:'ok',databaseSchemaVersion:1};
+  res.setHeader('content-type','application/json');
+  res.end(JSON.stringify({jsonrpc:'2.0',id:rpc.id,result:{structuredContent:data}}));
+ });
+ const args=['--url',origin+'/mcp','--config',config];
+ const good=await runLocalProbe('hardware-selftest.mjs',args);
+ assert.equal(good.code,0,good.stderr);
+ assert.deepEqual(seen,[['POST','/mcp','system_status'],['POST','/mcp','workflow_health']]);
+ redirect=true;
+ const bad=await runLocalProbe('hardware-selftest.mjs',args);
+ assert.notEqual(bad.code,0);
+ assert.equal(redirected,0,'redirect must not contact destination');
+});
