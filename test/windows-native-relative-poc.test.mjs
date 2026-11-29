@@ -11,10 +11,10 @@ import {fileURLToPath} from 'node:url';
 
 const helper=fileURLToPath(new URL('../tools/commander-transfer-mesh/windows-relative-publisher-poc.ps1',import.meta.url));
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
-const run=(root,id,hash,manifest)=>spawnSync('powershell.exe',[
+const run=(root,id,hash,manifest,{recover=false}={})=>spawnSync('powershell.exe',[
   '-NoProfile','-NonInteractive','-File',helper,
   '-Root',root,'-Peer','Linux','-Id',id,'-ExpectedSha',hash,
-  '-ManifestBase64',Buffer.from(manifest).toString('base64')
+  '-ManifestBase64',Buffer.from(manifest).toString('base64'),...(recover?['-Recover']:[])
 ],{encoding:'utf8',timeout:25000,windowsHide:true});
 
 test('Windows native POC creates verified payload and exclusive manifest relative to pinned directories',
@@ -35,8 +35,8 @@ test('Windows native POC creates verified payload and exclusive manifest relativ
     assert.equal(receipt.sha256,sha(payload));
     assert.deepEqual(fs.readFileSync(path.join(dest,'payload.bin')),payload);
     assert.equal(fs.readFileSync(path.join(dest,'manifest.json'),'utf8'),manifest);
-    assert.equal(fs.existsSync(path.join(stage,id+'.part')),true,
-      'POC deliberately leaves staging cleanup for future native transaction work');
+    assert.equal(fs.existsSync(path.join(stage,id+'.part')),false,
+      'pinned-handle disposition retires exact staged file after manifest publication');
     const again=run(root,id,sha(payload),manifest);
     assert.notEqual(again.status,0,'a second publish must not overwrite existing verified payload');
     assert.deepEqual(fs.readFileSync(path.join(dest,'payload.bin')),payload);
@@ -77,5 +77,45 @@ test('Windows native POC detects changed staging content before publication',
     assert.match(res.stderr,/WIN_SOURCE_HASH_MISMATCH/);
     assert.equal(fs.existsSync(path.join(dest,'payload.bin')),false);
     assert.equal(fs.existsSync(path.join(dest,'manifest.json')),false);
+  }finally{fs.rmSync(base,{recursive:true,force:true,maxRetries:6,retryDelay:100});}
+});
+
+test('Windows native POC recovery reuses exact previously published bytes without replacing payload',
+  {skip:process.platform!=='win32'},()=>{
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-win-native-recovery-poc-'));
+  try {
+    const root=path.join(base,'store'),id='poc-recovery-004';
+    const stage=path.join(root,'staging','Linux'),dest=path.join(root,'pairs','Linux','transfers',id);
+    fs.mkdirSync(stage,{recursive:true}); fs.mkdirSync(dest,{recursive:true});
+    const bytes=Buffer.from('QA_ONLY_RECOVER_EXACT_PUBLISH_NONSECRET');
+    const originalHash=sha(bytes),manifest=JSON.stringify({schema:1,id,sha256:originalHash})+'\n';
+    fs.writeFileSync(path.join(stage,id+'.part'),bytes);
+    fs.writeFileSync(path.join(dest,'payload.bin'),bytes); // prior crash after payload, before manifest
+    const result=run(root,id,originalHash,manifest,{recover:true});
+    assert.equal(result.status,0,result.stderr);
+    assert.equal(JSON.parse(result.stdout.trim()).status,'QA_RECOVERED_NOT_PRODUCTION');
+    assert.deepEqual(fs.readFileSync(path.join(dest,'payload.bin')),bytes);
+    assert.equal(fs.readFileSync(path.join(dest,'manifest.json'),'utf8'),manifest);
+    assert.equal(fs.existsSync(path.join(stage,id+'.part')),false,
+      'source stage is removed by the exact pinned file handle only after manifest');
+  }finally{fs.rmSync(base,{recursive:true,force:true,maxRetries:6,retryDelay:100});}
+});
+
+test('Windows native POC recovery refuses forged previously published bytes and preserves stage',
+  {skip:process.platform!=='win32'},()=>{
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-win-native-forged-poc-'));
+  try {
+    const root=path.join(base,'store'),id='poc-recovery-bad-005';
+    const stage=path.join(root,'staging','Linux'),dest=path.join(root,'pairs','Linux','transfers',id);
+    fs.mkdirSync(stage,{recursive:true}); fs.mkdirSync(dest,{recursive:true});
+    const legit=Buffer.from('QA_NONSECRET_RECOVERY_EXPECTED'),forged=Buffer.alloc(legit.length,0x58);
+    fs.writeFileSync(path.join(stage,id+'.part'),legit);
+    fs.writeFileSync(path.join(dest,'payload.bin'),forged);
+    const result=run(root,id,sha(legit),JSON.stringify({id})+'\n',{recover:true});
+    assert.notEqual(result.status,0,'forged payload must not be accepted');
+    assert.match(result.stderr,/WIN_RECOVERY_PAYLOAD_HASH_MISMATCH/);
+    assert.equal(fs.existsSync(path.join(dest,'manifest.json')),false);
+    assert.deepEqual(fs.readFileSync(path.join(dest,'payload.bin')),forged);
+    assert.deepEqual(fs.readFileSync(path.join(stage,id+'.part')),legit);
   }finally{fs.rmSync(base,{recursive:true,force:true,maxRetries:6,retryDelay:100});}
 });
