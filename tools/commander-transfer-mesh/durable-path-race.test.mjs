@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import crypto from 'node:crypto';
 const cli=fileURLToPath(new URL('./durable-send.mjs',import.meta.url));
 function race(side){
@@ -197,4 +197,70 @@ test('Linux resumed publish must never write a manifest through swapped destinat
   assert.equal(job.status,'FAILED','swapped recovery destination must fail closed');
   assert.deepEqual(fs.readFileSync(source),legit,'original source changed');
  }finally{fs.rmSync(base,{recursive:true,force:true});}
+});
+
+test('Windows native directory guardian holds ancestry during published payload rename',
+ {skip:process.platform!=='win32'},()=>{
+ const base=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-win32-guardian-qa-'));
+ const id='win-guard-race-qa-001',root=path.join(base,'store'),jobs=path.join(root,'jobs','Linux'),
+  staging=path.join(root,'staging','Linux'),allow=path.join(base,'allowed'),outside=path.join(base,'outside'),
+  pairs=path.join(root,'pairs'),source=path.join(allow,'safe.bin');
+ try{
+  fs.mkdirSync(jobs,{recursive:true});fs.mkdirSync(staging,{recursive:true});fs.mkdirSync(allow,{recursive:true});
+  fs.mkdirSync(path.join(outside,'Linux','transfers',id),{recursive:true});
+  const payload=Buffer.from('QA_ONLY_WINDOWS_DIRECTORY_GUARD');
+  fs.writeFileSync(source,payload);const st=fs.statSync(source),record=path.join(jobs,id+'.json');
+  fs.writeFileSync(record,JSON.stringify({schema:'ctmesh-durable-v1',id,peer:'Linux',from:'PC',
+   path:source,sourceRoot:allow,name:'safe.bin',bytes:st.size,mtimeMs:st.mtimeMs,
+   ino:st.ino,dev:st.dev,copiedBytes:0,status:'QUEUED',createdAt:'2026-11-29T00:00:00.000Z'}));
+  const published=path.join(pairs,'Linux','transfers',id,'payload.bin');
+  const forged=path.join(outside,'Linux','transfers',id,'payload.bin');
+  const hook=path.join(base,'hook.mjs'),marker=path.join(base,'attempted.marker');
+  fs.writeFileSync(hook,"import fs from 'node:fs';\n"+
+   "const orig=fs.renameSync.bind(fs);let triggered=false;\n"+
+   "fs.renameSync=(a,b)=>{if(!triggered&&String(b).toLowerCase()===process.env.TVL_PUBLISH.toLowerCase()){triggered=true;fs.writeFileSync(process.env.TVL_MARK,'attempted');orig(process.env.TVL_PAIRS,process.env.TVL_PAIRS+'.old');fs.symlinkSync(process.env.TVL_OUTSIDE,process.env.TVL_PAIRS,'junction');}return orig(a,b);};\n");
+  const env={...process.env,COMMANDER_TRANSFER_HOME:root,
+   NODE_OPTIONS:'--import='+pathToFileURL(hook).href,
+   TVL_PUBLISH:published,TVL_PAIRS:pairs,TVL_OUTSIDE:outside,TVL_MARK:marker};
+  const p=spawnSync(process.execPath,[cli,'work','--peer','Linux','--id',id],{
+   env,encoding:'utf8',timeout:45000,windowsHide:true});
+  assert.equal(p.status,0,p.stderr||String(p.error));
+  assert.equal(fs.existsSync(marker),true,'destination ancestor swap was not attempted');
+  assert.equal(fs.existsSync(forged),false,'out-of-root payload was written');
+  const j=JSON.parse(fs.readFileSync(record,'utf8'));
+  assert.equal(j.status,'PUBLISHED','guarded transfer did not publish normally');
+  assert.deepEqual(fs.readFileSync(published),payload);
+  assert.deepEqual(fs.readFileSync(source),payload);
+ }finally{
+  try{if(fs.lstatSync(pairs).isSymbolicLink())fs.unlinkSync(pairs);}catch(e){if(e.code!=='ENOENT')throw e;}
+  fs.rmSync(base,{recursive:true,force:true,maxRetries:30,retryDelay:100});
+ }
+});
+test('Windows native guardian denies pre-existing destination reparse point',
+ {skip:process.platform!=='win32'},()=>{
+ const base=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-win32-reparse-qa-'));
+ const id='win-junction-reject-qa-001',root=path.join(base,'store'),jobs=path.join(root,'jobs','Linux'),
+  staging=path.join(root,'staging','Linux'),allow=path.join(base,'allowed'),outside=path.join(base,'outside'),
+  pairs=path.join(root,'pairs'),source=path.join(allow,'safe.bin');
+ try{
+  fs.mkdirSync(jobs,{recursive:true});fs.mkdirSync(staging,{recursive:true});fs.mkdirSync(allow,{recursive:true});
+  fs.mkdirSync(outside,{recursive:true});
+  const payload=Buffer.from('QA_NONSECRET_WIN32_REPARSE_REJECT');
+  fs.writeFileSync(source,payload);const st=fs.statSync(source),record=path.join(jobs,id+'.json');
+  fs.writeFileSync(record,JSON.stringify({schema:'ctmesh-durable-v1',id,peer:'Linux',from:'PC',
+   path:source,sourceRoot:allow,name:'safe.bin',bytes:st.size,mtimeMs:st.mtimeMs,
+   ino:st.ino,dev:st.dev,copiedBytes:0,status:'QUEUED',createdAt:'2026-11-29T00:00:00.000Z'}));
+  fs.symlinkSync(outside,pairs,'junction');
+  const p=spawnSync(process.execPath,[cli,'work','--peer','Linux','--id',id],{
+   env:{...process.env,COMMANDER_TRANSFER_HOME:root},encoding:'utf8',timeout:45000,windowsHide:true});
+  assert.notEqual(p.status,0,'unsafe initial Windows reparse point must be rejected');
+  const j=JSON.parse(fs.readFileSync(record,'utf8'));
+  assert.equal(j.status,'FAILED','unsafe reparse point failed to mark job failed');
+  assert.equal(j.errorCode,'WINDOWS_DIRECTORY_GUARD_DENIED');
+  assert.deepEqual(fs.readdirSync(outside),[],'out-of-root writes were allowed');
+  assert.deepEqual(fs.readFileSync(source),payload,'original source changed');
+ }finally{
+  try{if(fs.lstatSync(pairs).isSymbolicLink())fs.unlinkSync(pairs);}catch(e){if(e.code!=='ENOENT')throw e;}
+  fs.rmSync(base,{recursive:true,force:true,maxRetries:30,retryDelay:100});
+ }
 });

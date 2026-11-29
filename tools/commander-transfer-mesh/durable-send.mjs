@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 process.umask(0o077);
 const root=path.resolve(process.env.COMMANDER_TRANSFER_HOME||(
@@ -130,7 +130,7 @@ function openValidatedCopyHandles(source,p,j){
 const running=pid=>{if(!Number.isInteger(pid)||pid<=0)return false;try{process.kill(pid,0);return true;}catch(e){return e.code==='EPERM';}};
 function launch(p){
  const child=spawn(process.execPath,[fileURLToPath(import.meta.url),'work','--peer',path.basename(p.jobDir),'--id',path.basename(p.record,'.json')],{
-   cwd:root,env:{...process.env,COMMANDER_TRANSFER_HOME:root},detached:true,stdio:'ignore',windowsHide:true});
+   cwd:process.platform==='win32'?os.tmpdir():root,env:{...process.env,COMMANDER_TRANSFER_HOME:root},detached:true,stdio:'ignore',windowsHide:true});
  child.on('error',()=>{});
  child.unref();
  return child.pid;
@@ -263,6 +263,99 @@ function copyJob(p,j){
   for(const fd of pinnedDirectories.reverse())fs.closeSync(fd);
  }
 }
+// Windows directory guardian: access-based non-delete-sharing leases are held
+// by the PowerShell supervisor for the whole worker lifetime. Fail closed if
+// PowerShell 7 or a safe, non-reparse directory component is unavailable.
+// The internal acknowledgement is for the guardian's child only; it is not
+// a security boundary against a hostile process already running as this UID.
+const windowsDirectoryGuard=String.raw`$ErrorActionPreference='Stop'
+$Root=[IO.Path]::GetFullPath([string]$env:CTMESH_GUARD_ROOT)
+$Peer=[string]$env:CTMESH_GUARD_PEER
+$Id=[string]$env:CTMESH_GUARD_ID
+$Node=[string]$env:CTMESH_GUARD_NODE
+$Worker=[string]$env:CTMESH_GUARD_ENTRY
+if($Root.StartsWith('\\') -or -not [IO.Path]::IsPathFullyQualified($Root)){throw 'WINDOWS_UNC_ROOT_UNSUPPORTED'}
+if($Peer -notin @('PC','Linux','EmadServer','Amirreza') -or $Id -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{2,90}$'){throw 'WINDOWS_GUARD_INVALID_ID'}
+$code=@'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class TvlMeshDirGuard {
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,EntryPoint="CreateFileW")]
+ public static extern SafeFileHandle Open(string name,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
+ [StructLayout(LayoutKind.Sequential)] public struct TAG {public uint FileAttributes;public uint ReparseTag;}
+ [DllImport("kernel32.dll",SetLastError=true)]
+ public static extern bool GetFileInformationByHandleEx(SafeFileHandle h,int cls,out TAG info,uint size);
+}
+'@
+Add-Type -TypeDefinition $code -ErrorAction Stop
+$handles=[Collections.Generic.List[Microsoft.Win32.SafeHandles.SafeFileHandle]]::new()
+$leaseMarker=$null
+$leaseMarkerHandle=$null
+function Pin([string]$p,[bool]$create){
+ if($create -and -not [IO.Directory]::Exists($p)){[void][IO.Directory]::CreateDirectory($p)}
+ # FILE_LIST_DIRECTORY|READ_ATTRIBUTES|SYNCHRONIZE, sharing READ|WRITE,
+ # FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT (no DELETE sharing).
+ $h=[TvlMeshDirGuard]::Open($p,0x00100081,3,[IntPtr]::Zero,3,0x02200000,[IntPtr]::Zero)
+ if($h.IsInvalid){throw ('WINDOWS_GUARD_DIRECTORY_OPEN_DENIED_'+[Runtime.InteropServices.Marshal]::GetLastWin32Error())}
+ $info=New-Object 'TvlMeshDirGuard+TAG'
+ if(-not [TvlMeshDirGuard]::GetFileInformationByHandleEx($h,9,[ref]$info,8)){$h.Dispose();throw 'WINDOWS_GUARD_HANDLE_INFO_DENIED'}
+ if(($info.FileAttributes -band 0x400) -ne 0){$h.Dispose();throw 'WINDOWS_GUARD_REPARSE_COMPONENT_DENIED'}
+ [void]$handles.Add($h)
+}
+try{
+ $drive=[IO.Path]::GetPathRoot($Root)
+ Pin $drive $false
+ $cursor=$drive
+ foreach($name in $Root.Substring($drive.Length).Split([IO.Path]::DirectorySeparatorChar,[StringSplitOptions]::RemoveEmptyEntries)){
+  $cursor=[IO.Path]::Combine($cursor,$name)
+  Pin $cursor $false
+ }
+ foreach($sub in @(@('jobs',$Peer),@('staging',$Peer),@('pairs',$Peer,'transfers',$Id))){
+  $cursor=$Root
+  foreach($name in $sub){$cursor=[IO.Path]::Combine($cursor,$name);Pin $cursor $true}
+ }
+ # The marker is removed only after every directory handle has been released.
+ # A published job is readable earlier, but fixture teardown must await release.
+ $leaseMarker=[IO.Path]::Combine($Root,'jobs',$Peer,$Id+'.guard')
+ $leaseMarkerHandle=[IO.File]::Open($leaseMarker,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+ $psi=[Diagnostics.ProcessStartInfo]::new()
+ $psi.FileName=$Node;$psi.UseShellExecute=$false;$psi.CreateNoWindow=$true
+ foreach($arg in @($Worker,'work','--peer',$Peer,'--id',$Id)){$psi.ArgumentList.Add($arg)}
+ $psi.Environment['CTMESH_GUARD_HELD']='1'
+ $proc=[Diagnostics.Process]::Start($psi)
+ if(-not $proc){throw 'WINDOWS_GUARD_WORKER_NOT_STARTED'}
+ Write-Output 'CTMESH_WIN_GUARD_CHILD_STARTED'
+ $proc.WaitForExit()
+ if($proc.ExitCode -ne 0){throw 'WINDOWS_GUARD_WORKER_NONZERO'}
+}finally{
+ for($i=$handles.Count-1;$i -ge 0;$i--){$handles[$i].Dispose()}
+ if($leaseMarkerHandle){$leaseMarkerHandle.Dispose()}
+ if($leaseMarker -and [IO.File]::Exists($leaseMarker)){[IO.File]::Delete($leaseMarker)}
+}
+`;
+function windowsGuardedWork(p){
+ const env={...process.env,CTMESH_GUARD_ROOT:root,
+  CTMESH_GUARD_PEER:path.basename(p.jobDir),
+  CTMESH_GUARD_ID:path.basename(p.record,'.json'),
+  CTMESH_GUARD_NODE:process.execPath,CTMESH_GUARD_ENTRY:fileURLToPath(import.meta.url)};
+ delete env.CTMESH_GUARD_HELD;
+ const encoded=Buffer.from(windowsDirectoryGuard,'utf16le').toString('base64');
+ const r=spawnSync('pwsh.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',encoded],{
+  env,windowsHide:true,encoding:'utf8',maxBuffer:65536,stdio:['ignore','pipe','pipe']});
+ if(r.error||r.status!==0){
+  const error=Error('WINDOWS_DIRECTORY_GUARD_DENIED');
+  error.guardChildStarted=Boolean(r.stdout?.includes('CTMESH_WIN_GUARD_CHILD_STARTED'));
+  throw error;
+ }
+}
+function waitPreviousWindowsLease(p){
+ if(process.platform!=='win32')return;
+ const marker=path.join(p.jobDir,path.basename(p.record,'.json')+'.guard');
+ const sleeper=new Int32Array(new SharedArrayBuffer(4));
+ for(let i=0;i<200&&fs.existsSync(marker);i++)Atomics.wait(sleeper,0,0,20);
+ assertion(!fs.existsSync(marker),'WINDOWS_PRIOR_GUARD_ACTIVE');
+}
 function worker(p){
  let lockFd;
  try{
@@ -328,12 +421,28 @@ try{
   }
   launch(p);
   reply(summary(j));
- }else if(command==='work'){worker(p);}
+ }else if(command==='work'){
+  if(process.platform==='win32'&&process.env.CTMESH_GUARD_HELD!=='1'){
+   try{windowsGuardedWork(p);}
+   catch(error){
+    // Once a child actually started, leave its durable journal untouched:
+    // a terminated child may have been classified INTERRUPTED and resumed.
+    if(!error.guardChildStarted){
+     const j=recordRead(p);
+     if(j.status==='QUEUED'){
+      j.status='FAILED';j.errorCode='WINDOWS_DIRECTORY_GUARD_DENIED';save(p,j);
+     }
+    }
+    throw error;
+   }
+  }else worker(p);
+ }
  else if(command==='job-status'){
   reply(summary(inspect(p)));
  }else if(command==='resume'){
   const j=inspect(p);
   assertion(['FAILED','INTERRUPTED'].includes(j.status),'NOT_RESUMABLE');
+  waitPreviousWindowsLease(p);
   if(fs.existsSync(p.lock)){const old=JSON.parse(fs.readFileSync(p.lock,'utf8'));assertion(!running(old.pid),'JOB_STILL_RUNNING');fs.rmSync(p.lock);}
   checkInput(j);
   j.status='QUEUED';j.errorCode=null;j.pid=null;save(p,j);
