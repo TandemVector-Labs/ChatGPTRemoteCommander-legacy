@@ -1039,3 +1039,61 @@ test('R254 Linux plugin post-verify failure preserves owner data and quarantines
  assert.match(retry.stdout,/prior-snapshot-or-quarantine-awaiting-owner/);
  assert.equal(fs.readdirSync(parent).filter(n=>n.startsWith('.chatgpt-remote-commander.failed-')).length,1);
 });
+
+async function runLocalProbe(tool,args){
+ return new Promise((resolve,reject)=>{
+  const child=spawn(process.execPath,[path.join(root,'tools',tool),...args],{stdio:['ignore','pipe','pipe'],windowsHide:true,timeout:10000});
+  let stdout='',stderr='';
+  child.stdout.on('data',b=>stdout+=b);
+  child.stderr.on('data',b=>stderr+=b);
+  child.on('error',reject);
+  child.on('close',code=>resolve({code,stdout,stderr}));
+ });
+}
+async function withLocalProbeServer(t,handler){
+ const http=await import('node:http');
+ const server=http.createServer(handler);
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+ t.after(()=>new Promise(resolve=>server.close(resolve)));
+ return 'http://127.0.0.1:'+server.address().port;
+}
+test('local router status CLI admits only its fixed status endpoint',async t=>{
+ let count=0;
+ const origin=await withLocalProbeServer(t,(req,res)=>{
+  count++;
+  res.setHeader('content-type','application/json');
+  res.end(JSON.stringify({ok:true,router:true,inflightByPort:{'47832':2}}));
+ });
+ const good=await runLocalProbe('router-status.mjs',['--url',origin+'/router/status','--port','47832']);
+ assert.equal(good.code,0,good.stderr);
+ assert.equal(good.stdout.trim(),'2');
+ assert.equal(count,1);
+ for(const route of ['/other','/router/status?probe=1','/router/status#fragment']){
+  const bad=await runLocalProbe('router-status.mjs',['--url',origin+route,'--port','47832']);
+  assert.notEqual(bad.code,0,'unexpected endpoint accepted: '+route);
+  assert.match(bad.stderr,/ROUTER_STATUS_ENDPOINT_DENIED/);
+ }
+ assert.equal(count,1,'denied endpoints must not issue a request');
+});
+test('local hardware selftest CLI admits only its fixed MCP endpoint',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-selftest-endpoint-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const config=path.join(dir,'config.json');
+ fs.writeFileSync(config,'{}');
+ let count=0;
+ const origin=await withLocalProbeServer(t,(req,res)=>{
+  count++;
+  res.setHeader('content-type','application/json');
+  res.end(JSON.stringify({jsonrpc:'2.0',result:{structuredContent:{instance:{profile:'default'},version:'fixture',deviceName:'fixture'}}}));
+ });
+ const good=await runLocalProbe('hardware-selftest.mjs',['--url',origin+'/mcp','--config',config]);
+ assert.equal(good.code,0,good.stderr);
+ assert.match(good.stdout,/HARDWARE_SELFTEST_PASS/);
+ assert.equal(count,1);
+ for(const route of ['/other/mcp','/mcp?probe=1','/mcp#fragment']){
+  const bad=await runLocalProbe('hardware-selftest.mjs',['--url',origin+route,'--config',config]);
+  assert.notEqual(bad.code,0,'unexpected endpoint accepted: '+route);
+  assert.match(bad.stderr,/SELFTEST_ENDPOINT_DENIED/);
+ }
+ assert.equal(count,1,'denied endpoints must not issue a request');
+});

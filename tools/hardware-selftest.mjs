@@ -16,8 +16,11 @@ function parse(argv){
   }
   if(!o.url||!o.config)fail('SELFTEST_REQUIRED');
   if(!Number.isSafeInteger(o.timeoutMs)||o.timeoutMs<500||o.timeoutMs>60000)fail('SELFTEST_TIMEOUT');
-  const u=new URL(o.url);
-  if(!['127.0.0.1','localhost','::1','[::1]'].includes(u.hostname)||!u.pathname.endsWith('/mcp'))fail('SELFTEST_LOOPBACK_ONLY');
+  // Admit only the updater's numeric loopback MCP endpoint.
+  const match=/^http:\/\/127\.0\.0\.1:([0-9]{1,5})\/mcp$/.exec(o.url);
+  const port=Number(match?.[1]);
+  if(!match||!Number.isSafeInteger(port)||port<1024||port>65535)fail('SELFTEST_ENDPOINT_DENIED');
+  o.url='http://127.0.0.1:'+port+'/mcp';
   return o;
 }
 async function readBounded(r){
