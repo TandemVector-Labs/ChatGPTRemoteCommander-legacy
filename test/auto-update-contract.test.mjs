@@ -1039,3 +1039,33 @@ test('R254 Linux plugin post-verify failure preserves owner data and quarantines
  assert.match(retry.stdout,/prior-snapshot-or-quarantine-awaiting-owner/);
  assert.equal(fs.readdirSync(parent).filter(n=>n.startsWith('.chatgpt-remote-commander.failed-')).length,1);
 });
+
+
+test('R157 NoPromote current-version preflight is isolated from live owner port',()=>{
+ const win=read('auto-update-windows.ps1');
+ const start=win.indexOf('  $currentStatus=$null',win.indexOf('  $stage=Stage-Release'));
+ const end=win.indexOf('  if(-not $Force -and $currentStatus',start);
+ assert.ok(start>0&&end>start,'missing version/current instance boundary');
+ const snippet=win.slice(start,end);
+ assert.match(snippet,/if\(-not \$NoPromote\)\s*\{/);
+ assert.match(snippet,/Invoke-Mcp 47831 'system_status'/);
+ assert.ok(snippet.indexOf('if(-not $NoPromote)')<snippet.indexOf('Invoke-Mcp 47831'),
+   'NoPromote protection must be before the network lookup');
+ if(process.platform!=='win32')return;
+ for(const [mode,count] of [['$true',0],['$false',1]]){
+   const code=[
+     "$ErrorActionPreference='Stop'",
+     '$NoPromote='+mode,
+     '$script:probeCount=0',
+     'function Invoke-Mcp { $script:probeCount++; return [pscustomobject]@{version="0.11.0-dev.23"} }',
+     snippet,
+     'if($script:probeCount -ne '+count+'){throw "UNEXPECTED_LIVE_PROBE"}',
+     'Write-Output "R157_SCOPED_NO_PROMOTE_PREFLIGHT_PASS"'
+   ].join('\n');
+   const encoded=Buffer.from(code,'utf16le').toString('base64');
+   const p=spawnSync('pwsh.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',encoded],
+     {encoding:'utf8',timeout:15000});
+   assert.equal(p.status,0,p.stderr||p.stdout);
+   assert.match(p.stdout,/R157_SCOPED_NO_PROMOTE_PREFLIGHT_PASS/);
+ }
+});
