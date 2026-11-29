@@ -264,3 +264,39 @@ test('Windows native guardian denies pre-existing destination reparse point',
   fs.rmSync(base,{recursive:true,force:true,maxRetries:30,retryDelay:100});
  }
 });
+
+test('Windows forged guard acknowledgement without a locked guardian is rejected',
+ {skip:process.platform!=='win32'},()=>{
+ const base=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-win32-lease-forgery-qa-'));
+ const id='win-forged-guardian-qa-001',root=path.join(base,'store'),jobs=path.join(root,'jobs','Linux'),
+  staging=path.join(root,'staging','Linux'),allow=path.join(base,'allowed'),outside=path.join(base,'outside'),
+  pairs=path.join(root,'pairs'),source=path.join(allow,'safe.bin');
+ try{
+  fs.mkdirSync(jobs,{recursive:true});fs.mkdirSync(staging,{recursive:true});fs.mkdirSync(allow,{recursive:true});
+  fs.mkdirSync(outside,{recursive:true});
+  const payload=Buffer.from('QA_NONSECRET_WIN32_GUARD_ACKNOWLEDGEMENT');
+  fs.writeFileSync(source,payload);const st=fs.statSync(source),record=path.join(jobs,id+'.json');
+  fs.writeFileSync(record,JSON.stringify({schema:'ctmesh-durable-v1',id,peer:'Linux',from:'PC',
+   path:source,sourceRoot:allow,name:'safe.bin',bytes:st.size,mtimeMs:st.mtimeMs,
+   ino:st.ino,dev:st.dev,copiedBytes:0,status:'QUEUED',createdAt:'2026-11-29T00:00:00.000Z'}));
+  fs.symlinkSync(outside,pairs,'junction');
+  const env={...process.env,COMMANDER_TRANSFER_HOME:root,CTMESH_GUARD_HELD:'1'};
+  const run=()=>spawnSync(process.execPath,[cli,'work','--peer','Linux','--id',id],{
+   env,encoding:'utf8',timeout:15000,windowsHide:true});
+  let p=run();
+  assert.notEqual(p.status,0,'a forged environment acknowledgement bypassed the native supervisor');
+  assert.match(p.stderr,/WINDOWS_DIRECTORY_GUARD_LEASE_UNVERIFIED/);
+  assert.deepEqual(fs.readdirSync(outside),[],'forged env wrote outside approved scope');
+  const marker=path.join(jobs,id+'.guard');
+  fs.writeFileSync(marker,'unlocked-forgery');
+  p=run();
+  assert.notEqual(p.status,0,'an unlocked guard marker bypassed the native supervisor');
+  assert.match(p.stderr,/WINDOWS_DIRECTORY_GUARD_LEASE_UNVERIFIED/);
+  assert.deepEqual(fs.readdirSync(outside),[],'forged unlocked marker wrote outside approved scope');
+  assert.equal(JSON.parse(fs.readFileSync(record,'utf8')).status,'QUEUED');
+  assert.deepEqual(fs.readFileSync(source),payload);
+ }finally{
+  try{if(fs.lstatSync(pairs).isSymbolicLink())fs.unlinkSync(pairs);}catch(e){if(e.code!=='ENOENT')throw e;}
+  fs.rmSync(base,{recursive:true,force:true,maxRetries:30,retryDelay:100});
+ }
+});
