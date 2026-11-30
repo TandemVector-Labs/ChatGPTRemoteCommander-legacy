@@ -11,7 +11,19 @@ import {fileURLToPath} from 'node:url';
 
 const helper=fileURLToPath(new URL('../tools/commander-transfer-mesh/windows-relative-publisher-poc.ps1',import.meta.url));
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
-const run=(root,id,hash,manifest,{recover=false}={})=>spawnSync('powershell.exe',[
+// Prefer PowerShell 7 from the OS-protected Program Files directory when
+// present; obey its normal execution policy, never request an override.
+const selectNativeQaShell=()=>{
+  if(process.platform!=='win32')return 'powershell.exe';
+  const pf=process.env.ProgramFiles;
+  if(typeof pf==='string' && path.win32.isAbsolute(pf)){
+    const ps7=path.win32.join(pf,'PowerShell','7','pwsh.exe');
+    if(fs.existsSync(ps7))return ps7;
+  }
+  return 'powershell.exe';
+};
+
+const run=(root,id,hash,manifest,{recover=false}={})=>spawnSync(selectNativeQaShell(),[
   '-NoProfile','-NonInteractive','-File',helper,
   '-Root',root,'-Peer','Linux','-Id',id,'-ExpectedSha',hash,
   '-ManifestBase64',Buffer.from(manifest).toString('base64'),...(recover?['-Recover']:[])
@@ -157,3 +169,18 @@ for (const recover of [false,true]) {
     }
   });
 }
+
+test('Windows QA chooses installed PowerShell 7 without altering execution policy',
+  {skip:process.platform!=='win32'},()=>{
+  const selected=selectNativeQaShell();
+  const pf=process.env.ProgramFiles;
+  if(typeof pf==='string'&&path.win32.isAbsolute(pf)){
+    const ps7=path.win32.join(pf,'PowerShell','7','pwsh.exe');
+    if(fs.existsSync(ps7))assert.equal(selected,ps7);
+  }
+  const probe=spawnSync(selected,['-NoProfile','-NonInteractive','-Command',
+    '$PSVersionTable.PSVersion.Major'],{encoding:'utf8',timeout:8000,windowsHide:true});
+  assert.equal(probe.error,undefined,String(probe.error||''));
+  assert.equal(probe.status,0,probe.stderr);
+  assert.ok(Number.parseInt(probe.stdout,10)>=5);
+});
