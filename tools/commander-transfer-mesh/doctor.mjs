@@ -14,6 +14,7 @@ const root=process.env.COMMANDER_TRANSFER_HOME || (process.platform==='win32'
  :path.join(os.homedir(),'.local','share','commander-transfer-pilot'));
 const output={schema:'ctmesh-doctor-v1',ok:false,alias:null,version:null,apiStatus:'unavailable',
  activePairCount:0,legacyBroadcastPaused:false,staleMisconfiguredActive:0,connectedPeers:0,transports:{},errors:[]};
+const MAX_REST_BYTES=256*1024;
 function err(e){output.errors.push(String(e?.message||e).slice(0,200).replace(/<apikey>.*?<\/apikey>/ig,'[REDACTED]'));}
 try {
  const node=JSON.parse(fs.readFileSync(path.join(root,'node.json'),'utf8'));
@@ -22,11 +23,32 @@ try {
  const xml=fs.readFileSync(path.join(root,'state','config.xml'),'utf8');
  const key=xml.match(/<apikey>([^<]+)<\/apikey>/)?.[1];
  if(!key)throw new Error('Local REST key missing');
+ // A loopback-only endpoint is not proof of a small or trustworthy response.
+ // Bound decoded bytes before parsing, even with missing or forged Content-Length.
  const fetchLocal=async(base,url,authenticated=true)=>{
   const h=authenticated?{'X-API-Key':key}:{};
   const r=await fetch(base+url,{headers:h,signal:AbortSignal.timeout(2600)});
   if(!r.ok)throw new Error('Local API HTTP '+r.status);
-  return await r.json();
+  const advertised=r.headers.get('content-length');
+  if(advertised!==null && Number(advertised)>MAX_REST_BYTES)
+   throw new Error('Local API response exceeds byte limit');
+  if(!r.body)throw new Error('Local API empty response body');
+  const chunks=[];
+  let byteCount=0;
+  for await(const chunk of r.body){
+   byteCount+=chunk.byteLength;
+   if(byteCount>MAX_REST_BYTES)throw new Error('Local API response exceeds byte limit');
+   chunks.push(chunk);
+  }
+  const data=new Uint8Array(byteCount);
+  let offset=0;
+  for(const chunk of chunks){data.set(chunk,offset);offset+=chunk.byteLength;}
+  try {
+   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(data));
+  } catch {
+   // Do not echo attacker-controlled content or a secret into diagnostics.
+   throw new Error('Local API invalid JSON');
+  }
  };
  const candidates=process.platform==='win32'?[8384,18384]:[8384];
  let base;

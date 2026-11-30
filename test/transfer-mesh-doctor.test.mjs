@@ -36,8 +36,18 @@ function mockFetch(){
   }
   if(options?.headers?.['X-API-Key']!==key)throw new Error('Unauthenticated fixture request');
   if(mode==='http401'&&req.pathname==='/rest/system/status')return result({error:'unauthorized'},401);
-  if(req.pathname==='/rest/system/status')
+  if(req.pathname==='/rest/system/status'){
+   if(mode==='oversized-length')
+    return new Response(JSON.stringify({myID:ids.PC}),{status:200,headers:{'content-length':'99999999'}});
+   if(mode==='oversized-stream')
+    return new Response(new ReadableStream({start(controller){
+     controller.enqueue(new TextEncoder().encode(JSON.stringify({myID:ids.PC,padding:'x'.repeat(270000)})));
+     controller.close();
+    }}),{status:200});
+   if(mode==='invalid-json')return new Response('{"myID":',{status:200});
+   if(mode==='near-limit')return result({myID:ids.PC,padding:'x'.repeat(240000)});
    return result({myID:mode==='wrong-id'?'TEST_INVALID_DEVICE_ID':ids.PC});
+  }
   if(req.pathname==='/rest/system/version')
    return result({version:mode==='invalid-version'?'unexpected version bytes':mode==='prerelease'?'v2.0.0-dev.1+sha.abc':'v1.29.0'});
   if(req.pathname==='/rest/config/folders'){
@@ -126,4 +136,31 @@ test('doctor fails closed when authenticated REST rejects the request',t=>{
   assert.equal(out.status,1);
   assert.equal(report.ok,false);
   assert.match(report.errors.join(' '),/Local API HTTP 401/);
+});
+
+test('doctor rejects oversized advertised REST response without exposing API key',t=>{
+ const {out,report}=runDoctor(t,'oversized-length');
+ assert.equal(out.status,1);
+ assert.equal(report.ok,false);
+ assert.match(report.errors.join(' '),/Local API response exceeds byte limit/);
+});
+
+test('doctor rejects oversized streamed REST response without Content-Length',t=>{
+ const {out,report}=runDoctor(t,'oversized-stream');
+ assert.equal(out.status,1);
+ assert.equal(report.ok,false);
+ assert.match(report.errors.join(' '),/Local API response exceeds byte limit/);
+});
+
+test('doctor does not echo malformed REST JSON content in diagnostics',t=>{
+ const {out,report}=runDoctor(t,'invalid-json');
+ assert.equal(out.status,1);
+ assert.equal(report.ok,false);
+ assert.match(report.errors.join(' '),/Local API invalid JSON/);
+});
+
+test('doctor accepts a large valid REST response within the byte budget',t=>{
+ const {out,report}=runDoctor(t,'near-limit');
+ assert.equal(out.status,0,out.stderr);
+ assert.equal(report.ok,true);
 });
