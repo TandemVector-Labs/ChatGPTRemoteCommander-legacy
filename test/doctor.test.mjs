@@ -9,7 +9,9 @@ import { parseArgs, runDoctor, validateEndpoint } from '../tools/doctor.mjs';
 
 test('validateEndpoint accepts loopback MCP URLs', () => {
   assert.equal(validateEndpoint('http://127.0.0.1:47831/mcp').hostname, '127.0.0.1');
-  assert.equal(validateEndpoint('http://localhost:47831/mcp').hostname, 'localhost');
+  assert.equal(validateEndpoint('http://localhost:47831/mcp').hostname, '127.0.0.1');
+  assert.equal(validateEndpoint('http://[::1]:47831/mcp').hostname, '[::1]');
+  assert.equal(validateEndpoint('https://127.0.0.1:47831/mcp').protocol, 'https:');
 });
 
 test('validateEndpoint rejects remote hosts and URL secrets', () => {
@@ -106,4 +108,90 @@ test('runDoctor reports missing core tool', async () => {
     assert.equal(report.ok, false);
     assert.match(report.checks.find((item) => item.name === 'tools/list').detail, /missing:/);
   });
+});
+
+test('doctor rejects unintended MCP routes and pins localhost to numeric loopback', () => {
+  assert.throws(() => validateEndpoint('http://127.0.0.1:47831/other/mcp'), /endpoint path/);
+  assert.throws(() => validateEndpoint('http://127.0.0.1/mcp'), /port/);
+  assert.equal(validateEndpoint('http://localhost:47831/mcp').hostname, '127.0.0.1');
+});
+
+test('runDoctor rejects an unintended endpoint before any fixture request', async () => {
+  let requests = 0;
+  const server = http.createServer((req,res) => {
+    requests++;
+    res.setHeader('content-type','application/json');
+    res.end(JSON.stringify({status:'ok'}));
+  });
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  try {
+    await assert.rejects(runDoctor({endpoint:'http://127.0.0.1:'+server.address().port+'/other/mcp'}), /endpoint path/);
+    assert.equal(requests,0);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+
+test('doctor rejects an oversized streamed response before waiting for EOF', async () => {
+  const server = http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/health') {
+      // Bounded synthetic fixture: no content length, no EOF before cancellation.
+      res.write(Buffer.alloc(2 * 1024 * 1024 + 1, 0x20));
+      return;
+    }
+    res.end(JSON.stringify({error: {message: 'fixture'}}));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const report = await runDoctor({endpoint: 'http://127.0.0.1:' + server.address().port + '/mcp', timeoutMs: 1500});
+    assert.equal(report.checks.find(item => item.name === 'health').detail, 'response too large');
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('doctor decodes a split multibyte UTF-8 health response', async () => {
+  const server = http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/health') {
+      const bytes = Buffer.from(JSON.stringify({status: 'سالم'}));
+      const i = bytes.indexOf(Buffer.from('س')) + 1;
+      res.write(bytes.subarray(0, i));
+      setImmediate(() => res.end(bytes.subarray(i)));
+      return;
+    }
+    res.end(JSON.stringify({error: {message: 'fixture'}}));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const report = await runDoctor({endpoint: 'http://127.0.0.1:' + server.address().port + '/mcp', timeoutMs: 1500});
+    const health = report.checks.find(item => item.name === 'health');
+    assert.equal(health.ok, true);
+    assert.equal(health.detail, 'سالم');
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('direct doctor API enforces the same timeout bounds before making requests', async () => {
+  let requests = 0;
+  const server = http.createServer((req, res) => {
+    requests++;
+    res.end('{}');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const endpoint = 'http://127.0.0.1:' + server.address().port + '/mcp';
+    for (const timeoutMs of [0, 499, 30001, 1000.5, NaN, Infinity, '1000', -1, null]) {
+      await assert.rejects(runDoctor({endpoint, timeoutMs}), /between 500 and 30000/);
+    }
+    assert.equal(requests, 0);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });
