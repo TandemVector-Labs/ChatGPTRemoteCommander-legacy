@@ -117,3 +117,36 @@ test('router bootstrap refuses redirected status without contacting destination'
   await fsp.rm(f.root,{recursive:true,force:true});
  }
 });
+
+
+test('router bootstrap rejects oversized declared response before process management',async()=>{
+  const f=await statusOnlyFixture(), original=globalThis.fetch;
+  let canceled=false;
+  try{
+    globalThis.fetch=async()=>({
+      ok:true,headers:new Headers({'content-length':String(2*1024*1024+1)}),
+      body:{cancel:async()=>{canceled=true;}},
+      json:async()=>({ok:true,router:true,sourceSha256:sha(f.candidateSource)})
+    });
+    await assert.rejects(ensureRouterSource({...f,url:'http://127.0.0.1:'+f.port+'/router/status'}),/ROUTER_STATUS_TOO_LARGE/);
+    assert.equal(canceled,true);
+  }finally{globalThis.fetch=original;await fsp.rm(f.root,{recursive:true,force:true});}
+});
+
+test('router bootstrap aborts oversized streamed status before EOF',async()=>{
+  const f=await statusOnlyFixture(), original=globalThis.fetch;
+  let canceled=false;
+  try{
+    globalThis.fetch=async()=>new Response(new ReadableStream({
+      start(){this.n=0;},
+      pull(c){
+        this.n++;
+        if(this.n<=10)c.enqueue(new Uint8Array(1024*1024).fill(120));
+        else c.close();
+      },
+      cancel(){canceled=true;}
+    }),{status:200,headers:{'content-type':'application/json'}});
+    await assert.rejects(ensureRouterSource({...f,url:'http://127.0.0.1:'+f.port+'/router/status'}),/ROUTER_STATUS_TOO_LARGE/);
+    assert.equal(canceled,true);
+  }finally{globalThis.fetch=original;await fsp.rm(f.root,{recursive:true,force:true});}
+});
