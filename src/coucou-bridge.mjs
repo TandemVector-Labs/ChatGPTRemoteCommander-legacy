@@ -2,7 +2,9 @@
 // No browser/cookie access, no permissions, no commands, no project text.
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash, randomUUID as nodeRandomUUID } from 'node:crypto';
-import { existsSync, lstatSync, openSync, fstatSync, readSync, closeSync, constants } from 'node:fs';
+import { existsSync, lstatSync, openSync, fstatSync, readSync, writeSync,
+  fchmodSync, closeSync, constants } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 export const COUCOU_AGENT = 'remote-commander';
@@ -54,18 +56,64 @@ export function verifyCoucouHook(hookPath, expectedSha256) {
   finally { try { closeSync(fd); } catch {} }
 }
 
-// Native Linux launches the verified inode as inherited child fd 3 instead
-// of resolving the mutable Hook pathname again. In-place writes to this
-// inode and non-Linux path-based launches still require separate controls.
+// Linux O_TMPFILE (020000000 | O_DIRECTORY) creates an unnamed inode, and
+// O_EXCL prevents a link from being created later. If unsupported, fail
+// closed rather than launching the mutable source Hook.
+// Ref: Linux open(2), https://man7.org/linux/man-pages/man2/open.2.html
+const LINUX_UNNAMED_FILE = 0o20000000 | constants.O_DIRECTORY;
+
 export function spawnPinnedCoucouHookLinux(hookPath, expectedSha256, args, options, spawnFn = nodeSpawn) {
   if (process.platform !== 'linux' || !existsSync('/proc/self/fd')) return null;
-  const fd = openVerifiedCoucouHookFd(hookPath, expectedSha256);
-  if (fd === null) return null;
+  const original = openVerifiedCoucouHookFd(hookPath, expectedSha256);
+  if (original === null) return null;
+  let writer;
+  let anonymous;
   try {
+    const before = fstatSync(original);
+    // The only source of executable bytes is the previously validated FD.
+    writer = openSync(tmpdir(),
+      LINUX_UNNAMED_FILE | constants.O_EXCL | constants.O_RDWR, 0o700);
+    const buffer = Buffer.alloc(64 * 1024);
+    const hash = createHash('sha256');
+    let position = 0;
+    while (position < before.size) {
+      const count = readSync(original, buffer, 0,
+        Math.min(before.size - position, buffer.length), position);
+      if (count <= 0) return null;
+      let written = 0;
+      while (written < count) {
+        const n = writeSync(writer, buffer, written,
+          count - written, position + written);
+        if (n <= 0) return null;
+        written += n;
+      }
+      hash.update(buffer.subarray(0, count));
+      position += count;
+    }
+    const after = fstatSync(original);
+    if (before.dev !== after.dev || before.ino !== after.ino
+      || before.size !== after.size || before.mtimeMs !== after.mtimeMs
+      || before.ctimeMs !== after.ctimeMs || after.nlink !== 1
+      || hash.digest('hex') !== expectedSha256) return null;
+    if (fstatSync(writer).size !== before.size) return null;
+    // All writable FDs must close before exec (Linux ETXTBSY). The read-only
+    // anonymous inode remains available to the interpreter as child fd 3.
+    fchmodSync(writer, 0o500);
+    anonymous = openSync('/proc/self/fd/' + writer, constants.O_RDONLY);
+    const snapshot = fstatSync(anonymous);
+    if (!snapshot.isFile() || snapshot.nlink !== 0
+      || snapshot.size !== before.size || (snapshot.mode & 0o777) !== 0o500) return null;
+    closeSync(writer);
+    writer = undefined;
     return spawnFn('/proc/self/fd/3', args, {
-      ...options, shell: false, stdio: ['pipe', 'ignore', 'ignore', fd]
+      ...options, shell: false, stdio: ['pipe', 'ignore', 'ignore', anonymous]
     });
-  } finally { closeSync(fd); }
+  } catch { return null; }
+  finally {
+    if (anonymous !== undefined) { try { closeSync(anonymous); } catch {} }
+    if (writer !== undefined) { try { closeSync(writer); } catch {} }
+    try { closeSync(original); } catch {}
+  }
 }
 
 const EVENTS = Object.freeze({
