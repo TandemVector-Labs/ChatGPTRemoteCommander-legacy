@@ -38,6 +38,10 @@ async function proveNoRedirectedAncestors(root, flavor, {allowMissing = false} =
 async function provePrivateRoot(root, { platform = process.platform } = {}) {
   const flavor = platform === 'win32' ? path.win32 : path.posix;
   if (!root || !flavor.isAbsolute(root)) throw new Error('BROWSER_COMPANION_ROOT_INVALID');
+  // A raw .. after a link may resolve differently from lexical normalization.
+  // Refuse ambiguous user-supplied paths instead of checking one and writing another.
+  const components = platform === 'win32' ? root.split(/[\\/]/) : root.split('/');
+  if (components.includes('..')) throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
   // Validate all existing ancestors before any write; repeat after mkdir and
   // chmod. This structural guard does not make path lookup race-free.
   await proveNoRedirectedAncestors(root, flavor, {allowMissing: platform !== 'win32'});

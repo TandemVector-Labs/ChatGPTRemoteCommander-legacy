@@ -123,3 +123,30 @@ test('monitor writer refuses a redirected ancestor before any private snapshot i
     await rm(foreign,{recursive:true,force:true});
   }
 });
+
+test('monitor rejects ambiguous link/.. raw paths instead of writing to a different inode',async t=>{
+  const base=await mkdtemp(path.join(os.tmpdir(),'rc-monitor-parent-segment-'));
+  const foreign=await mkdtemp(path.join(os.tmpdir(),'rc-monitor-parent-foreign-'));
+  const link=path.join(base,'link');
+  const raw=base+path.sep+'link'+path.sep+'..'+path.sep+'leaf';
+  const externalLeaf=path.join(foreign,'leaf');
+  const externalSnapshot=path.join(externalLeaf,'commander-monitor.json');
+  try{
+    await mkdir(path.join(base,'leaf'));
+    await mkdir(path.join(foreign,'site'));
+    await mkdir(externalLeaf);
+    try{await symlink(path.join(foreign,'site'),link,process.platform==='win32'?'junction':'dir');}
+    catch(e){
+      if(process.platform==='win32'&&['EPERM','EACCES','ENOTSUP'].includes(e?.code)){
+        t.skip('Windows junction creation not available');return;
+      }
+      throw e;
+    }
+    await assert.rejects(writeBrowserCompanionMonitor(raw,{identity:{deviceName:'qa'}},{now:()=>5000}),
+      /BROWSER_COMPANION_ROOT_UNSAFE/);
+    assert.equal(existsSync(externalSnapshot),false,'no redirected external monitor file');
+  }finally{
+    await rm(base,{recursive:true,force:true});
+    await rm(foreign,{recursive:true,force:true});
+  }
+});
