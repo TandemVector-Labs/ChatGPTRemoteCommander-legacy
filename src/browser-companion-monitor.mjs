@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { mkdir, lstat, chmod, writeFile, rename, unlink, open } from 'node:fs/promises';
+import { mkdir, lstat, writeFile, rename, unlink, open } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
@@ -39,6 +39,11 @@ async function proveNoRedirectedAncestors(root, flavor, {allowMissing = false} =
 async function provePrivateRoot(root, { platform = process.platform } = {}) {
   const flavor = platform === 'win32' ? path.win32 : path.posix;
   if (!root || !flavor.isAbsolute(root)) throw new Error('BROWSER_COMPANION_ROOT_INVALID');
+  // Never create or chmod a monitor snapshot at the filesystem volume root,
+  // including POSIX "/" and Windows drive/share roots.
+  const normalizedRoot = flavor.normalize(root);
+  if (normalizedRoot === flavor.parse(normalizedRoot).root)
+    throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
   // A raw .. after a link may resolve differently from lexical normalization.
   // Refuse ambiguous user-supplied paths instead of checking one and writing another.
   const components = platform === 'win32' ? root.split(/[\\/]/) : root.split('/');
@@ -169,8 +174,18 @@ export async function writeBrowserCompanionMonitor(root, input, options = {}) {
     const target = flavor.join(guard.directory, 'commander-monitor.json');
     const temporary = flavor.join(guard.directory, '.commander-monitor-' + process.pid + '-' + randomUUID() + '.tmp');
     try {
-      await writeFile(temporary, data, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-      if ((options.platform ?? process.platform) !== 'win32') await chmod(temporary, 0o600);
+      if ((options.platform ?? process.platform) === 'win32') {
+        await writeFile(temporary, data, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      } else {
+        // Keep permissions bound to the exclusive newly-created inode.
+        // Path-based chmod after write permits a same-user symlink swap.
+        const file = await open(temporary,
+          constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+        try {
+          await file.writeFile(data, { encoding: 'utf8' });
+          await file.chmod(0o600);
+        } finally { await file.close(); }
+      }
       await rename(temporary, target);
     } catch (error) {
       try { await unlink(temporary); } catch {}

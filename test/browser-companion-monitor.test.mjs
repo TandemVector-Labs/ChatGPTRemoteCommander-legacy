@@ -184,3 +184,15 @@ test('linux monitor does not chmod a symlink target before rejecting that root',
     await assert.rejects(readFile(path.join(victim,'commander-monitor.json'),'utf8'),{code:'ENOENT'});
   }finally{await rm(base,{recursive:true,force:true});}
 });
+
+test('monitor writer refuses a filesystem volume root without modifying it',async()=>{
+  // Use the actual Node executable volume root; do not derive a writable fixture from os.tmpdir().
+  const volume=path.parse(process.execPath).root;
+  const before=await stat(volume);
+  await assert.rejects(writeBrowserCompanionMonitor(volume,{identity:{deviceName:'qa'}},{now:()=>6000}),
+    /BROWSER_COMPANION_ROOT_UNSAFE/);
+  const after=await stat(volume);
+  assert.equal(after.dev,before.dev);
+  assert.equal(after.ino,before.ino);
+  if (process.platform!=='win32') assert.equal(after.mode & 0o777,before.mode & 0o777);
+});
