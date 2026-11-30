@@ -3,6 +3,7 @@ import { mkdtemp, writeFile, open, lstat, rm, realpath } from 'node:fs/promises'
 import os from 'node:os';
 import path from 'node:path';
 import { assertNoCodexDelegatingScript, assertNoCodexExecutable, commanderChildEnv } from './no-codex-policy.mjs';
+import { WINDOWS_SYSTEM_TASKKILL_EXE } from './platform.mjs';
 
 const MAX_INPUT_BYTES = 512 * 1024;
 const FIELDS = ['action', 'tool', 'argumentsJson', 'summary'];
@@ -137,7 +138,7 @@ function runProcess(executable, args, input, { cwd, timeoutMs, maxOutputBytes, s
       if (!child?.pid) { settle(error); return; }
       // Kill the process tree, not just the CLI. Never invoke a shell.
       if (process.platform === 'win32') {
-        const killer = spawn(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
+        const killer = spawn(WINDOWS_SYSTEM_TASKKILL_EXE,
           ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, shell: false, stdio: 'ignore' });
         killer.once('error', () => { try { child.kill('SIGKILL'); } catch {} });
         killer.once('close', () => { try { child.kill('SIGKILL'); } catch {} });
@@ -194,7 +195,9 @@ export function createCommandPlanner(config, { allowCodex = false } = {}) {
   const { kind, executable, model } = config;
   const args = config.args ?? [];
   assertNoCodexExecutable(executable, { allowCodex });
-  if (typeof executable !== 'string' || !executable || executable.includes('\0')
+  if (typeof executable !== 'string' || !executable
+      || (kind === 'command' && !path.isAbsolute(executable))
+      || executable.includes('\0')
       || !Array.isArray(args) || args.length > 64
       || args.some(arg => typeof arg !== 'string' || arg.includes('\0') || arg.length > 8192)
       || (model !== undefined && (typeof model !== 'string' || !model || model.length > 160 || /[\x00-\x1f]/.test(model)))) {
@@ -215,6 +218,7 @@ export function createCommandPlanner(config, { allowCodex = false } = {}) {
     },
     async plan(context, { signal } = {}) {
       if (kind === 'claude') throw fail('PLANNER_PROVIDER_UNAVAILABLE');
+      if (!path.isAbsolute(executable)) throw fail('PLANNER_INVALID_CONFIG');
       if (signal?.aborted) throw fail('PLANNER_ABORTED');
       let serialized;
       try { serialized = JSON.stringify(context); } catch { throw fail('PLANNER_INVALID_CONTEXT'); }
