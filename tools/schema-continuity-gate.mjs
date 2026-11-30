@@ -14,13 +14,64 @@ export function canonicalToolSchema(tools){
 export function hashToolSchema(tools){
   return createHash('sha256').update(JSON.stringify(canonicalToolSchema(tools))).digest('hex');
 }
-async function fetchJson(url,options){
-  const r=await fetch(url,{...options,signal:AbortSignal.timeout(5000)});
-  if(!r.ok)throw new Error('SCHEMA_HTTP_'+r.status);
-  return r.json();
+// The continuity preflight only contacts the caller's fixed numeric loopback RPC.
+function localEndpoint(value,expectedPath){
+  const denied=()=>new Error('SCHEMA_ENDPOINT_DENIED');
+  let u;
+  try{u=new URL(value);}catch{throw denied();}
+  if(u.protocol!=='http:'||u.hostname!=='127.0.0.1'||u.username||u.password||
+     u.search||u.hash||u.pathname!==expectedPath)throw denied();
+  const port=Number(u.port||80);
+  if(!Number.isSafeInteger(port)||port<1024||port>65535)throw denied();
+  return 'http://127.0.0.1:'+port+expectedPath;
+}
+const MAX_SCHEMA_RESPONSE_BYTES=8*1024*1024;
+// Bound both declared and chunked loopback preflight responses before JSON parsing.
+async function readBoundedJson(response){
+  const length=response.headers.get('content-length');
+  if(length!==null){
+    const bytes=Number(length);
+    if(!/^\d+$/.test(length)||!Number.isSafeInteger(bytes)){
+      await response.body?.cancel().catch(()=>{});
+      throw new Error('SCHEMA_RESPONSE_LENGTH_INVALID');
+    }
+    if(bytes>MAX_SCHEMA_RESPONSE_BYTES){
+      await response.body?.cancel().catch(()=>{});
+      throw new Error('SCHEMA_RESPONSE_TOO_LARGE');
+    }
+  }
+  if(!response.body)throw new Error('SCHEMA_RESPONSE_EMPTY');
+  const reader=response.body.getReader();
+  const decoder=new TextDecoder('utf-8',{fatal:true});
+  let bytes=0;
+  let json='';
+  let complete=false;
+  try{
+    while(true){
+      const {done,value}=await reader.read();
+      if(done){complete=true;break;}
+      bytes+=value.byteLength;
+      if(bytes>MAX_SCHEMA_RESPONSE_BYTES)throw new Error('SCHEMA_RESPONSE_TOO_LARGE');
+      json+=decoder.decode(value,{stream:true});
+    }
+    json+=decoder.decode();
+    return JSON.parse(json);
+  }finally{
+    if(!complete)await reader.cancel().catch(()=>{});
+    reader.releaseLock();
+  }
+}
+async function fetchJson(url,options,expectedPath){
+  const endpoint=localEndpoint(url,expectedPath);
+  const r=await fetch(endpoint,{...options,signal:AbortSignal.timeout(5000),redirect:'error'});
+  if(!r.ok){
+    await r.body?.cancel().catch(()=>{});
+    throw new Error('SCHEMA_HTTP_'+r.status);
+  }
+  return readBoundedJson(r);
 }
 export async function fetchToolSchema(url){
-  const body=await fetchJson(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{}})});
+  const body=await fetchJson(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{}})},'/mcp');
   if(!Array.isArray(body?.result?.tools))throw new Error('SCHEMA_TOOLS_LIST_INVALID');
   return body.result.tools;
 }
@@ -103,13 +154,16 @@ export function classifyToolSchemaCompatibility(oldTools,candidateTools){
   return {compatible:reasons.length===0,reasons:reasons.slice(0,64)};
 }
 export async function evaluateSchemaContinuity({oldUrl,candidateUrl,routerUrl}){
+  oldUrl=localEndpoint(oldUrl,'/mcp');
+  candidateUrl=localEndpoint(candidateUrl,'/mcp');
+  routerUrl=localEndpoint(routerUrl,'/router/status');
   const [oldTools,candidateTools]=await Promise.all([fetchToolSchema(oldUrl),fetchToolSchema(candidateUrl)]);
   const oldHash=hashToolSchema(oldTools),candidateHash=hashToolSchema(candidateTools);
   if(oldHash===candidateHash)return {ok:true,changed:false,backwardCompatible:true,oldHash,candidateHash,decision:'UNCHANGED_SCHEMA'};
   const compatibility=classifyToolSchemaCompatibility(oldTools,candidateTools);
   if(compatibility.compatible)return {ok:true,changed:true,backwardCompatible:true,oldHash,candidateHash,decision:'BACKWARD_COMPATIBLE_SCHEMA'};
   let status;
-  try{status=await fetchJson(routerUrl,{method:'GET'});}catch(error){
+  try{status=await fetchJson(routerUrl,{method:'GET'},'/router/status');}catch(error){
     return {ok:false,changed:true,backwardCompatible:false,compatibilityReasons:compatibility.reasons,oldHash,candidateHash,decision:'ROUTER_CONTINUITY_UNAVAILABLE',error:error.message};
   }
   const c=status?.schemaContinuity;

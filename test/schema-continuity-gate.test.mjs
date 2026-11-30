@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
-import { classifyToolSchemaCompatibility, evaluateSchemaContinuity } from '../tools/schema-continuity-gate.mjs';
+import { classifyToolSchemaCompatibility, evaluateSchemaContinuity, fetchToolSchema } from '../tools/schema-continuity-gate.mjs';
 
 function server(handler){return http.createServer(handler);}
 let portCursor=20000+(process.pid%10000);
@@ -101,4 +101,91 @@ test('classifier rejects newly imposed pattern and closed additional properties'
   assert.match(classifyToolSchemaCompatibility(old,pattern).reasons.join('|'),/pattern_changed/);
   const closed=[{name:'x',inputSchema:{type:'object',additionalProperties:false,properties:{a:{type:'string'}}}}];
   assert.match(classifyToolSchemaCompatibility(old,closed).reasons.join('|'),/additional_properties_narrowed/);
+});
+
+
+test('schema gate rejects oversized declared HTTP body before reading',async()=>{
+  const previous=globalThis.fetch;
+  let canceled=false;
+  try{
+    globalThis.fetch=async()=>({
+      ok:true,
+      headers:new Headers({'content-length':String(8*1024*1024+1)}),
+      body:{cancel:async()=>{canceled=true;}},
+      json:async()=>({result:{tools:[]}})
+    });
+    await assert.rejects(fetchToolSchema('http://127.0.0.1:47831/mcp'),/SCHEMA_RESPONSE_TOO_LARGE/);
+    assert.equal(canceled,true);
+  }finally{globalThis.fetch=previous;}
+});
+
+test('schema gate aborts unannounced oversized stream before EOF',async()=>{
+  const previous=globalThis.fetch;
+  let canceled=false;
+  try{
+    globalThis.fetch=async()=>new Response(new ReadableStream({
+      start(){this.step=0;},
+      pull(c){
+        if(this.step++===0) c.enqueue(new TextEncoder().encode('{"result":{"tools":[],"padding":"'));
+        else if(this.step<=10) c.enqueue(new Uint8Array(1024*1024).fill(120));
+        else {c.enqueue(new TextEncoder().encode('"}}'));c.close();}
+      },
+      cancel(){canceled=true;}
+    }),{status:200,headers:{'content-type':'application/json'}});
+    await assert.rejects(fetchToolSchema('http://127.0.0.1:47832/mcp'),/SCHEMA_RESPONSE_TOO_LARGE/);
+    assert.equal(canceled,true);
+  }finally{globalThis.fetch=previous;}
+});
+
+test('schema gate parses bounded UTF-8 split across chunks',async()=>{
+  const previous=globalThis.fetch;
+  const bytes=new TextEncoder().encode(JSON.stringify({result:{tools:[{name:'a-م',inputSchema:{type:'object'}}]}}));
+  const offset=bytes.indexOf(0xd9);
+  assert.ok(offset>0);
+  try{
+    globalThis.fetch=async()=>new Response(new ReadableStream({
+      start(c){c.enqueue(bytes.slice(0,offset+1));c.enqueue(bytes.slice(offset+1));c.close();}
+    }),{status:200,headers:{'content-type':'application/json'}});
+    const tools=await fetchToolSchema('http://127.0.0.1:47833/mcp');
+    assert.equal(tools[0].name,'a-م');
+  }finally{globalThis.fetch=previous;}
+});
+
+
+test('schema gate rejects unapproved endpoint before issuing a request',async()=>{
+  const original=globalThis.fetch;
+  let calls=0;
+  try{
+    globalThis.fetch=async()=>{calls++;return new Response(JSON.stringify({result:{tools:[]}}));};
+    for(const url of [
+      'http://example.invalid:47831/mcp',
+      'https://127.0.0.1:47831/mcp',
+      'http://127.0.0.1:47831/unrelated',
+      'http://127.0.0.1:47831/mcp?other=1',
+      'http://127.0.0.1:47831/mcp#fragment',
+      'http://user@127.0.0.1:47831/mcp',
+      'http://127.0.0.1:80/mcp'
+    ])await assert.rejects(fetchToolSchema(url),/SCHEMA_ENDPOINT_DENIED/);
+    await assert.rejects(evaluateSchemaContinuity({
+      oldUrl:'http://127.0.0.1:47831/mcp',
+      candidateUrl:'http://127.0.0.1:47832/mcp',
+      routerUrl:'http://example.invalid:47831/router/status'
+    }),/SCHEMA_ENDPOINT_DENIED/);
+    assert.equal(calls,0,'invalid URL must not reach transport');
+  }finally{globalThis.fetch=original;}
+});
+
+test('schema gate refuses redirects without contacting redirect target',async()=>{
+  let redirected=0;
+  const dest=server((_req,res)=>{redirected++;res.writeHead(200,{'content-type':'application/json','connection':'close'});res.end(JSON.stringify({result:{tools:[]}}));});
+  const destPort=await listen(dest);
+  const source=server((_req,res)=>{res.writeHead(307,{location:'http://127.0.0.1:'+destPort+'/mcp','connection':'close'});res.end();});
+  try{
+    const port=await listen(source);
+    await assert.rejects(fetchToolSchema('http://127.0.0.1:'+port+'/mcp'));
+    assert.equal(redirected,0);
+  }finally{
+    if(source.listening)await close(source);
+    await close(dest);
+  }
 });
