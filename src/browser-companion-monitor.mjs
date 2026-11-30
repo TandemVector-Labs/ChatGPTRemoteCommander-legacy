@@ -15,13 +15,38 @@ export function defaultBrowserCompanionRoot({ platform = process.platform, env =
     : path.posix.join(home, '.local', 'state', 'chatgpt-remote-commander', 'browser-companion');
 }
 
+
+async function proveNoRedirectedAncestors(root, flavor, {allowMissing = false} = {}) {
+  const volume = flavor.parse(root).root;
+  const relative = flavor.relative(volume, root);
+  if (!volume || relative.startsWith('..') || flavor.isAbsolute(relative))
+    throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
+  let current = volume;
+  for (const part of ['', ...relative.split(flavor.sep).filter(Boolean)]) {
+    if (part) current = flavor.join(current, part);
+    let info;
+    try { info = await lstat(current); }
+    catch (error) {
+      if (allowMissing && error?.code === 'ENOENT') continue;
+      throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
+    }
+    if (!info.isDirectory() || info.isSymbolicLink())
+      throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
+  }
+}
+
 async function provePrivateRoot(root, { platform = process.platform } = {}) {
   const flavor = platform === 'win32' ? path.win32 : path.posix;
   if (!root || !flavor.isAbsolute(root)) throw new Error('BROWSER_COMPANION_ROOT_INVALID');
+  // Validate all existing ancestors before any write; repeat after mkdir and
+  // chmod. This structural guard does not make path lookup race-free.
+  await proveNoRedirectedAncestors(root, flavor, {allowMissing: platform !== 'win32'});
   if (platform !== 'win32') {
     await mkdir(root, { recursive: true, mode: 0o700 });
+    await proveNoRedirectedAncestors(root, flavor);
     await chmod(root, 0o700);
   }
+  await proveNoRedirectedAncestors(root, flavor);
   let stat;
   try { stat = await lstat(root); } catch { throw new Error('BROWSER_COMPANION_ROOT_MISSING'); }
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');

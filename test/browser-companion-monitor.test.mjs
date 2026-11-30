@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtemp, mkdir, readFile, stat, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, stat, rm, symlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { defaultBrowserCompanionRoot, sanitizeMonitorSnapshot, writeBrowserCompanionMonitor } from '../src/browser-companion-monitor.mjs';
 
 test('default roots are platform-separated from Chromium profile data',()=>{
@@ -94,4 +95,31 @@ test('windows monitor writer uses a pre-created local root without POSIX mode as
     assert.equal(parsed.identity.platform,'win32');
     assert.equal(parsed.observedAtEpochMs,3000);
   }finally{await rm(base,{recursive:true,force:true});}
+});
+
+test('monitor writer refuses a redirected ancestor before any private snapshot is written',async t=>{
+  const base=await mkdtemp(path.join(os.tmpdir(),'rc-monitor-ancestor-'));
+  const foreign=await mkdtemp(path.join(os.tmpdir(),'rc-monitor-foreign-'));
+  const link=path.join(base,'state-link');
+  const leaf=path.join(foreign,'leaf');
+  const root=path.join(link,'leaf');
+  const target=path.join(leaf,'commander-monitor.json');
+  try{
+    await mkdir(leaf);
+    try { await symlink(foreign,link,process.platform==='win32'?'junction':'dir'); }
+    catch(e){
+      if(process.platform==='win32'&&['EPERM','EACCES','ENOTSUP'].includes(e?.code)){
+        t.skip('Windows junction creation not available');return;
+      }
+      throw e;
+    }
+    await assert.rejects(
+      writeBrowserCompanionMonitor(root,{identity:{deviceName:'synthetic'}},{now:()=>4000}),
+      /BROWSER_COMPANION_ROOT_UNSAFE/
+    );
+    assert.equal(existsSync(target),false,'the redirected external fixture must remain untouched');
+  }finally{
+    await rm(base,{recursive:true,force:true});
+    await rm(foreign,{recursive:true,force:true});
+  }
 });
