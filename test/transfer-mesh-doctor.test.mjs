@@ -89,7 +89,7 @@ test('an optional MMZ pair requires exact pin, folder, peers, path and host role
   const local='LOCAL-QA-DEVICE';
   const peer='SYNTHETIC-MMZ-QA-DEVICE';
   const expectedPeerHash=createHash('sha256').update(peer).digest('hex');
-  for(const alias of ['PC','Linux']){
+  for(const alias of ['PC','Linux','EmadServer','Amirreza']){
     const id='ctmesh-v1-'+[alias,'MMZ'].sort((a,b)=>a.toLowerCase().localeCompare(b.toLowerCase())).join('-').toLowerCase();
     const folder={id,paused:false,type:'sendreceive',path:path.join(root,'pairs','MMZ'),
       devices:[{deviceID:local},{deviceID:peer}]};
@@ -106,8 +106,8 @@ test('an optional MMZ pair requires exact pin, folder, peers, path and host role
       {...folder,devices:[{deviceID:peer}]},
       {...folder,devices:[{deviceID:local},{deviceID:peer},{deviceID:'THIRD'}]}
     ])assert.equal(isPinnedOptionalMmzPair({...candidate,folder:edited}),false,'invalid optional pair must fail closed');
-    assert.equal(isPinnedOptionalMmzPair({...candidate,alias:'EmadServer'}),false,'server roles cannot acquire an extra peer');
-    assert.equal(isPinnedOptionalMmzPair({...candidate,alias:'Amirreza'}),false,'unrelated hosts cannot acquire an extra peer');
+    assert.equal(isPinnedOptionalMmzPair({...candidate,alias:'MMZ'}),false,'optional peer cannot become a core host');
+    assert.equal(isPinnedOptionalMmzPair({...candidate,alias:'Unknown'}),false,'unlisted hosts cannot acquire an extra peer');
   }
 });
 
@@ -221,9 +221,9 @@ test('pinned TLS bounds declared and streamed JSON, accepts bounded valid payloa
         res.setHeader('content-length','99999999');
         res.end('{"safe":true}');return;
       }
-      if(mode==='oversized-stream'){res.end(JSON.stringify({text:'x'.repeat(270000)}));return;}
+      if(mode==='oversized-stream'){res.end(JSON.stringify({text:'x'.repeat(600000)}));return;}
       if(mode==='malformed'){res.end('{"unsafe":');return;}
-      res.end(JSON.stringify({text:'y'.repeat(220000)}));
+      res.end(JSON.stringify({text:'y'.repeat(450000)}));
     });
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
     const base='https://127.0.0.1:'+server.address().port;
@@ -235,7 +235,7 @@ test('pinned TLS bounds declared and streamed JSON, accepts bounded valid payloa
     await assert.rejects(call(),/JSON invalid/);
     mode='bounded';
     const val=await call();
-    assert.equal(val.text.length,220000);
+    assert.equal(val.text.length,450000);
   }finally{
     if(server)await new Promise(resolve=>server.close(resolve));
     fs.rmSync(scratch,{recursive:true,force:true});

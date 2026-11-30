@@ -3,7 +3,7 @@
 import https from 'node:https';
 import {createHash, timingSafeEqual, X509Certificate} from 'node:crypto';
 
-const MAX_REST_BYTES=256*1024;
+const MAX_REST_BYTES=512*1024;
 const ALLOWED_ROUTES=new Set([
   '/rest/noauth/health','/rest/system/status','/rest/system/version',
   '/rest/config/folders','/rest/system/connections'

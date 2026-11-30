@@ -51,7 +51,7 @@ export function assertSyncthingRuntimeIdentity(expectedId, certificateId, status
 export const PINNED_MMZ_DEVICE_HASH='c51ff1c36a87da050b1f320e302cfd1a9bf69570efad6be68d2bf5a165724af8';
 
 export function isPinnedOptionalMmzPair({alias,localDeviceId,root,folder,expectedPeerHash=PINNED_MMZ_DEVICE_HASH}) {
-  if(alias!=='PC' && alias!=='Linux')return false;
+  if(!['PC','Linux','EmadServer','Amirreza'].includes(alias))return false;
   if(!folder || folder.paused || folder.type!=='sendreceive')return false;
   const pairId='ctmesh-v1-'+[alias,'MMZ'].sort((a,b)=>a.toLowerCase().localeCompare(b.toLowerCase())).join('-').toLowerCase();
   if(folder.id!==pairId || path.resolve(folder.path)!==path.resolve(root,'pairs','MMZ'))return false;

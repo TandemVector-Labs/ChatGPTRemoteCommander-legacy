@@ -81,10 +81,10 @@ try {
    ||path.resolve(f.path)!==path.resolve(resolvedRoot,'pairs',exp.peerName)){err(new Error('Invalid pair '+exp.id));}
   else output.activePairCount++;
  }
- // The owner MMZ device is an explicitly pinned, optional fourth pair for
- // PC and Linux, not a new compulsory peer on every Core installation.
+ // The owner MMZ device is a pinned, strictly optional extra pair on any
+ // of the four independently verified core hosts, never a required peer.
  // A similarly named untrusted folder/device still fails closed.
- const optionalId=['PC','Linux'].includes(node.alias)
+ const optionalId=Object.hasOwn(IDS,node.alias)
    ?'ctmesh-v1-'+[node.alias,'MMZ'].sort((a,b)=>a.toLowerCase().localeCompare(b.toLowerCase())).join('-').toLowerCase()
    :null;
  const mmz=optionalId?scoped.find(x=>x.id===optionalId):null;
