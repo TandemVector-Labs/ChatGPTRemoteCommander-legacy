@@ -9,8 +9,8 @@ export const COUCOU_AGENT = 'remote-commander';
 
 // Verify a bounded regular-file snapshot, not an unchecked second path lookup.
 // The later spawn is still path-based: owner-controlled ancestry is required.
-export function verifyCoucouHook(hookPath, expectedSha256) {
-  if (!/^[a-f0-9]{64}$/.test(expectedSha256 ?? '')) return false;
+function openVerifiedCoucouHookFd(hookPath, expectedSha256) {
+  if (!/^[a-f0-9]{64}$/.test(expectedSha256 ?? '')) return null;
   const maxBytes = 20 * 1024 * 1024;
   const valid = st => st.isFile() && !st.isSymbolicLink()
     && st.nlink === 1 && st.size >= 1 && st.size <= maxBytes;
@@ -18,28 +18,54 @@ export function verifyCoucouHook(hookPath, expectedSha256) {
     && a.ino === b.ino && a.size === b.size
     && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
   let fd;
+  let approved = false;
   try {
     const before = lstatSync(hookPath);
-    if (!valid(before)) return false;
+    if (!valid(before)) return null;
     const flags = constants.O_RDONLY | (process.platform === 'win32' ? 0
       : ((constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)));
     fd = openSync(hookPath, flags);
     const opened = fstatSync(fd);
-    if (!same(before, opened)) return false;
+    if (!same(before, opened)) return null;
     const hash = createHash('sha256');
     const buffer = Buffer.alloc(64 * 1024);
-    let remaining = opened.size;
-    while (remaining > 0) {
-      const count = readSync(fd, buffer, 0, Math.min(remaining, buffer.length), null);
-      if (count === 0) return false;
+    let position = 0;
+    while (position < opened.size) {
+      // Positional reads leave the descriptor's offset at zero for exec.
+      const count = readSync(fd, buffer, 0,
+        Math.min(opened.size - position, buffer.length), position);
+      if (count === 0) return null;
       hash.update(buffer.subarray(0, count));
-      remaining -= count;
+      position += count;
     }
-    if (readSync(fd, buffer, 0, 1, null) !== 0) return false;
-    return same(opened, fstatSync(fd)) && same(opened, lstatSync(hookPath))
-      && hash.digest('hex') === expectedSha256;
-  } catch { return false; }
-  finally { if (fd !== undefined) { try { closeSync(fd); } catch {} } }
+    if (readSync(fd, buffer, 0, 1, position) !== 0) return null;
+    if (!same(opened, fstatSync(fd)) || !same(opened, lstatSync(hookPath))
+      || hash.digest('hex') !== expectedSha256) return null;
+    approved = true;
+    return fd;
+  } catch { return null; }
+  finally { if (!approved && fd !== undefined) { try { closeSync(fd); } catch {} } }
+}
+
+export function verifyCoucouHook(hookPath, expectedSha256) {
+  const fd = openVerifiedCoucouHookFd(hookPath, expectedSha256);
+  if (fd === null) return false;
+  try { return true; }
+  finally { try { closeSync(fd); } catch {} }
+}
+
+// Native Linux launches the verified inode as inherited child fd 3 instead
+// of resolving the mutable Hook pathname again. In-place writes to this
+// inode and non-Linux path-based launches still require separate controls.
+export function spawnPinnedCoucouHookLinux(hookPath, expectedSha256, args, options, spawnFn = nodeSpawn) {
+  if (process.platform !== 'linux' || !existsSync('/proc/self/fd')) return null;
+  const fd = openVerifiedCoucouHookFd(hookPath, expectedSha256);
+  if (fd === null) return null;
+  try {
+    return spawnFn('/proc/self/fd/3', args, {
+      ...options, shell: false, stdio: ['pipe', 'ignore', 'ignore', fd]
+    });
+  } finally { closeSync(fd); }
 }
 
 const EVENTS = Object.freeze({
@@ -143,12 +169,20 @@ export function createCoucouBridge(config = {}, dependencies = {}) {
       if (code === 0) relayProcessExitedZero++;
     };
     try {
-      child = spawn(hookPath, ['--agent', COUCOU_AGENT, event.hook_event_name], {
-        shell: false,
-        windowsHide: true,
+      const args = ['--agent', COUCOU_AGENT, event.hook_event_name];
+      const options = {
+        shell: false, windowsHide: true,
         stdio: ['pipe', 'ignore', 'ignore'],
         env: safeEnvironment(env)
-      });
+      };
+      // Production on native Linux uses an inode-pinned exec. Explicit
+      // trusted test doubles keep their existing simulation contract.
+      const nativeLinux = platform === 'linux' && process.platform === 'linux'
+        && dependencies.spawn === undefined && dependencies.verifyHook === undefined;
+      child = nativeLinux
+        ? spawnPinnedCoucouHookLinux(hookPath, hookSha256, args, options)
+        : spawn(hookPath, args, options);
+      if (!child) { settle(-1); return false; }
       child.once('error', () => settle(-1));
       child.once('close', (code) => settle(code));
       child.stdin?.on?.('error', () => settle(-1));
