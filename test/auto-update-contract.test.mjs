@@ -1127,3 +1127,41 @@ test('hardware selftest keeps all RPCs on the fixed local route and refuses redi
  assert.notEqual(bad.code,0);
  assert.equal(redirected,0,'redirect must not contact destination');
 });
+
+test('hardware selftest bounds chunked response before EOF and rejects oversized declared response', async t => {
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-selftest-bounded-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const config=path.join(dir,'config.json');
+ fs.writeFileSync(config,'{}');
+ let declared=false;
+ const origin=await withLocalProbeServer(t,(req,res)=>{
+  res.setHeader('content-type','application/json');
+  if(declared) res.setHeader('content-length',2*1024*1024+1);
+  res.write(Buffer.alloc(2*1024*1024+1,0x20));
+  // No EOF: the client must cancel, rather than waiting for the timeout.
+ });
+ const args=['--url',origin+'/mcp','--config',config,'--timeout-ms','1500'];
+ for(const mode of [false,true]){
+  declared=mode;
+  const result=await runLocalProbe('hardware-selftest.mjs',args);
+  assert.notEqual(result.code,0);
+  assert.match(result.stderr,/SELFTEST_RESPONSE_TOO_LARGE/);
+ }
+});
+
+test('hardware selftest preserves UTF-8 across streamed chunk boundaries',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-selftest-utf8-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const config=path.join(dir,'config.json');
+ fs.writeFileSync(config,'{}');
+ const origin=await withLocalProbeServer(t,(req,res)=>{
+  const bytes=Buffer.from(JSON.stringify({jsonrpc:'2.0',result:{structuredContent:{instance:{profile:'default'},version:'fixture',deviceName:'سالم'}}}));
+  const i=bytes.indexOf(Buffer.from('س'))+1;
+  res.setHeader('content-type','application/json');
+  res.write(bytes.subarray(0,i));
+  setImmediate(()=>res.end(bytes.subarray(i)));
+ });
+ const result=await runLocalProbe('hardware-selftest.mjs',['--url',origin+'/mcp','--config',config,'--expected-device','سالم']);
+ assert.equal(result.code,0,result.stderr);
+ assert.match(result.stdout,/HARDWARE_SELFTEST_PASS/);
+});
