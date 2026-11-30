@@ -49,12 +49,13 @@ async function provePrivateRoot(root, { platform = process.platform } = {}) {
     await mkdir(root, { recursive: true, mode: 0o700 });
   }
   await proveNoRedirectedAncestors(root, flavor);
-  let stat;
-  try { stat = await lstat(root); } catch { throw new Error('BROWSER_COMPANION_ROOT_MISSING'); }
-  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
-  if (platform === 'win32') return { directory: root, fd: null, inode: stat };
-  if (typeof process.getuid === 'function' && stat.uid !== process.getuid())
-    throw new Error('BROWSER_COMPANION_ROOT_OWNER_MISMATCH');
+  if (platform === 'win32') {
+    // Windows continues to use its existing structural root validation.
+    let stat;
+    try { stat = await lstat(root); } catch { throw new Error('BROWSER_COMPANION_ROOT_MISSING'); }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
+    return { directory: root, fd: null, inode: stat };
+  }
   if (constants.O_NOFOLLOW === undefined || constants.O_DIRECTORY === undefined)
     throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
   // Keep the verified inode open through the transaction. chmod follows
@@ -64,7 +65,18 @@ async function provePrivateRoot(root, { platform = process.platform } = {}) {
   catch { throw new Error('BROWSER_COMPANION_ROOT_UNSAFE'); }
   try {
     const pinned = await fd.stat();
-    if (!pinned.isDirectory() || pinned.dev !== stat.dev || pinned.ino !== stat.ino)
+    if (!pinned.isDirectory()) throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
+    if (typeof process.getuid === 'function' && pinned.uid !== process.getuid())
+      throw new Error('BROWSER_COMPANION_ROOT_OWNER_MISMATCH');
+    // Inspect the pathname only AFTER obtaining the no-following descriptor.
+    // A swap before open is caught by the post-open path/inode comparison;
+    // a later swap cannot redirect writes through the pinned descriptor.
+    await proveNoRedirectedAncestors(root, flavor);
+    let inspected;
+    try { inspected = await lstat(root); }
+    catch { throw new Error('BROWSER_COMPANION_ROOT_UNSAFE'); }
+    if (!inspected.isDirectory() || inspected.isSymbolicLink() ||
+        inspected.dev !== pinned.dev || inspected.ino !== pinned.ino)
       throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
     await fd.chmod(0o700);
     const after = await fd.stat();
