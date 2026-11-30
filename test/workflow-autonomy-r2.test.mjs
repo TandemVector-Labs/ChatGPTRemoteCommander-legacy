@@ -286,3 +286,27 @@ test('same root-cause failures exceed retry budget and require reassessment',asy
     }finally{s.close();}
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+test('scheduler caps oversized intervals at the native timer limit and reports the actual policy', async (t) => {
+  const root=temp(); let tool;
+  const actualSetInterval=globalThis.setInterval;
+  const intervals=[];
+  const mock=t.mock.method(globalThis,'setInterval',(fn,delay,...args)=>{
+    intervals.push(delay);
+    // Capture the configured delay without ever scheduling a short overflow timer.
+    return actualSetInterval(fn,2147483647,...args);
+  });
+  try {
+    const config={durableWorkflows:{enabled:true,directory:path.join(root,'memory'),
+      executionTools:['read_text'],scheduler:{enabled:true,intervalMs:2147483648}}};
+    tool=createWorkflowTools({config,roots:[root],device:'fixture',configSha256:'1'.repeat(64),
+      lookup:name=>({name,inputSchema:{type:'object'}}),validateSchema:()=>[],dispatch:async()=>({ok:true})});
+    assert.deepEqual(intervals,[2147483647]);
+    const status=await tool.execute('workflow_status',{});
+    assert.equal(status.schedulerPolicy.intervalMs,2147483647);
+  } finally {
+    await tool?.close();
+    mock.mock.restore();
+    fs.rmSync(root,{recursive:true,force:true});
+  }
+});
