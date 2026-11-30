@@ -1,3 +1,6 @@
+// Run Transfer Mesh Doctor's root-binary non-execution fixtures as part of
+// this already-registered Doctor test suite (no package script drift).
+import './transfer-mesh-doctor.test.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
