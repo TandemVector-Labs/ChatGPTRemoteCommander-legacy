@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtemp, mkdir, readFile, stat, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, stat, rm, symlink, rename, chmod } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { defaultBrowserCompanionRoot, sanitizeMonitorSnapshot, writeBrowserCompanionMonitor } from '../src/browser-companion-monitor.mjs';
 
@@ -149,4 +149,38 @@ test('monitor rejects ambiguous link/.. raw paths instead of writing to a differ
     await rm(base,{recursive:true,force:true});
     await rm(foreign,{recursive:true,force:true});
   }
+});
+
+test('linux monitor root-swap cannot redirect a snapshot into an unrelated directory',
+  {skip:process.platform!=='linux'}, async()=>{
+  const base=await mkdtemp(path.join(os.tmpdir(),'rc-monitor-pinned-swap-'));
+  const root=path.join(base,'owner'), moved=path.join(base,'moved'), outsider=path.join(base,'outsider');
+  try{
+    await mkdir(root,{mode:0o700});
+    await mkdir(outsider,{mode:0o700});
+    await assert.rejects(writeBrowserCompanionMonitor(root,{identity:{deviceName:'qa'}},{
+      now:()=>5000, afterRootValidated:async()=>{
+        await rename(root,moved);
+        await symlink(outsider,root,'dir');
+      }
+    }),/BROWSER_COMPANION_ROOT_CHANGED/);
+    await assert.rejects(readFile(path.join(outsider,'commander-monitor.json'),'utf8'),{code:'ENOENT'});
+    const safe=JSON.parse(await readFile(path.join(moved,'commander-monitor.json'),'utf8'));
+    assert.equal(safe.observedAtEpochMs,5000);
+  }finally{await rm(base,{recursive:true,force:true});}
+});
+
+test('linux monitor does not chmod a symlink target before rejecting that root',
+  {skip:process.platform!=='linux'}, async()=>{
+  const base=await mkdtemp(path.join(os.tmpdir(),'rc-monitor-chmod-symlink-'));
+  const victim=path.join(base,'victim'), link=path.join(base,'link');
+  try{
+    await mkdir(victim,{mode:0o755});
+    await chmod(victim,0o755);
+    await symlink(victim,link,'dir');
+    await assert.rejects(writeBrowserCompanionMonitor(link,{identity:{deviceName:'qa'}}),
+      /BROWSER_COMPANION_ROOT_UNSAFE/);
+    assert.equal((await stat(victim)).mode & 0o777,0o755);
+    await assert.rejects(readFile(path.join(victim,'commander-monitor.json'),'utf8'),{code:'ENOENT'});
+  }finally{await rm(base,{recursive:true,force:true});}
 });

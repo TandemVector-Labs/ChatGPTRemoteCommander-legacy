@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
-import { mkdir, lstat, chmod, writeFile, rename, unlink } from 'node:fs/promises';
+import { mkdir, lstat, chmod, writeFile, rename, unlink, open } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
 const MAX_BYTES = 64 * 1024;
@@ -42,23 +43,44 @@ async function provePrivateRoot(root, { platform = process.platform } = {}) {
   // Refuse ambiguous user-supplied paths instead of checking one and writing another.
   const components = platform === 'win32' ? root.split(/[\\/]/) : root.split('/');
   if (components.includes('..')) throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
-  // Validate all existing ancestors before any write; repeat after mkdir and
-  // chmod. This structural guard does not make path lookup race-free.
+  // Structural ancestor checks remain mandatory for both platforms.
   await proveNoRedirectedAncestors(root, flavor, {allowMissing: platform !== 'win32'});
   if (platform !== 'win32') {
     await mkdir(root, { recursive: true, mode: 0o700 });
-    await proveNoRedirectedAncestors(root, flavor);
-    await chmod(root, 0o700);
   }
   await proveNoRedirectedAncestors(root, flavor);
   let stat;
   try { stat = await lstat(root); } catch { throw new Error('BROWSER_COMPANION_ROOT_MISSING'); }
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
-  if (platform !== 'win32') {
-    if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) throw new Error('BROWSER_COMPANION_ROOT_OWNER_MISMATCH');
-    if ((stat.mode & 0o077) !== 0) throw new Error('BROWSER_COMPANION_ROOT_NOT_PRIVATE');
+  if (platform === 'win32') return { directory: root, fd: null, inode: stat };
+  if (typeof process.getuid === 'function' && stat.uid !== process.getuid())
+    throw new Error('BROWSER_COMPANION_ROOT_OWNER_MISMATCH');
+  if (constants.O_NOFOLLOW === undefined || constants.O_DIRECTORY === undefined)
+    throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
+  // Keep the verified inode open through the transaction. chmod follows
+  // symlinks by path, so chmod the pinned descriptor instead.
+  let fd;
+  try { fd = await open(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); }
+  catch { throw new Error('BROWSER_COMPANION_ROOT_UNSAFE'); }
+  try {
+    const pinned = await fd.stat();
+    if (!pinned.isDirectory() || pinned.dev !== stat.dev || pinned.ino !== stat.ino)
+      throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
+    await fd.chmod(0o700);
+    const after = await fd.stat();
+    if (after.dev !== pinned.dev || after.ino !== pinned.ino ||
+        (after.mode & 0o077) !== 0)
+      throw new Error('BROWSER_COMPANION_ROOT_NOT_PRIVATE');
+    await proveNoRedirectedAncestors(root, flavor);
+    const current = await lstat(root);
+    if (!current.isDirectory() || current.isSymbolicLink() ||
+        current.dev !== pinned.dev || current.ino !== pinned.ino)
+      throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
+    return { directory: '/proc/self/fd/' + fd.fd, fd, inode: pinned };
+  } catch (error) {
+    await fd.close();
+    throw error;
   }
-  return root;
 }
 
 export function sanitizeMonitorSnapshot(input, now = Date.now()) {
@@ -124,22 +146,35 @@ export function sanitizeMonitorSnapshot(input, now = Date.now()) {
 }
 
 export async function writeBrowserCompanionMonitor(root, input, options = {}) {
-  await provePrivateRoot(root, options);
-  const snapshot = sanitizeMonitorSnapshot(input, options.now?.() ?? Date.now());
-  const data = JSON.stringify(snapshot) + '\n';
-  if (Buffer.byteLength(data) > MAX_BYTES) throw new Error('BROWSER_COMPANION_SNAPSHOT_LIMIT');
-  const flavor = (options.platform ?? process.platform) === 'win32' ? path.win32 : path.posix;
-  const target = flavor.join(root, 'commander-monitor.json');
-  const temporary = flavor.join(root, '.commander-monitor-' + process.pid + '-' + randomUUID() + '.tmp');
+  const guard = await provePrivateRoot(root, options);
   try {
-    await writeFile(temporary, data, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    if ((options.platform ?? process.platform) !== 'win32') await chmod(temporary, 0o600);
-    await rename(temporary, target);
-  } catch (error) {
-    try { await unlink(temporary); } catch {}
-    throw error;
-  }
-  return { target, bytes: Buffer.byteLength(data), observedAtEpochMs: snapshot.observedAtEpochMs };
+    const snapshot = sanitizeMonitorSnapshot(input, options.now?.() ?? Date.now());
+    const data = JSON.stringify(snapshot) + '\n';
+    if (Buffer.byteLength(data) > MAX_BYTES) throw new Error('BROWSER_COMPANION_SNAPSHOT_LIMIT');
+    // Synthetic regression seam; ordinary callers never pass this option.
+    if (typeof options.afterRootValidated === 'function') await options.afterRootValidated();
+    const flavor = (options.platform ?? process.platform) === 'win32' ? path.win32 : path.posix;
+    const target = flavor.join(guard.directory, 'commander-monitor.json');
+    const temporary = flavor.join(guard.directory, '.commander-monitor-' + process.pid + '-' + randomUUID() + '.tmp');
+    try {
+      await writeFile(temporary, data, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      if ((options.platform ?? process.platform) !== 'win32') await chmod(temporary, 0o600);
+      await rename(temporary, target);
+    } catch (error) {
+      try { await unlink(temporary); } catch {}
+      throw error;
+    }
+    if (guard.fd) {
+      let current;
+      try { current = await lstat(root); }
+      catch { throw new Error('BROWSER_COMPANION_ROOT_CHANGED'); }
+      if (!current.isDirectory() || current.isSymbolicLink() ||
+          current.dev !== guard.inode.dev || current.ino !== guard.inode.ino)
+        throw new Error('BROWSER_COMPANION_ROOT_CHANGED');
+    }
+    return { target: flavor.join(root, 'commander-monitor.json'),
+      bytes: Buffer.byteLength(data), observedAtEpochMs: snapshot.observedAtEpochMs };
+  } finally { if (guard.fd) await guard.fd.close(); }
 }
 
 export function startBrowserCompanionMonitor({ snapshot, root = defaultBrowserCompanionRoot(), intervalMs = 2000, onError = () => {} } = {}) {
