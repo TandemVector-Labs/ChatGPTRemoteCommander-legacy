@@ -13,9 +13,13 @@ function parse(argv){
   return o;
 }
 const o=parse(process.argv.slice(2));
-const u=new URL(o.url);
-if(!['127.0.0.1','localhost','::1','[::1]'].includes(u.hostname))throw new Error('ROUTER_STATUS_LOOPBACK');
-const r=await fetch(u,{redirect:'error',signal:AbortSignal.timeout(o.timeoutMs)});
+// Accept only the updater's numeric loopback status endpoint.
+const match=/^http:\/\/127\.0\.0\.1:([0-9]{1,5})\/router\/status$/.exec(o.url);
+const endpointPort=Number(match?.[1]);
+if(!match||!Number.isSafeInteger(endpointPort)||endpointPort<1024||endpointPort>65535)throw new Error('ROUTER_STATUS_ENDPOINT_DENIED');
+if(o.port<1||o.port>65535)throw new Error('ROUTER_STATUS_PORT');
+const endpoint='http://127.0.0.1:'+endpointPort+'/router/status';
+const r=await fetch(endpoint,{redirect:'error',signal:AbortSignal.timeout(o.timeoutMs)});
 if(!r.ok)throw new Error('ROUTER_STATUS_HTTP_'+r.status);
 const s=await r.json();
 if(!s?.ok||!s?.router)throw new Error('ROUTER_STATUS_INVALID');
