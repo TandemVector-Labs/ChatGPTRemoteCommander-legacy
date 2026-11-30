@@ -150,3 +150,42 @@ test('schema gate parses bounded UTF-8 split across chunks',async()=>{
     assert.equal(tools[0].name,'a-م');
   }finally{globalThis.fetch=previous;}
 });
+
+
+test('schema gate rejects unapproved endpoint before issuing a request',async()=>{
+  const original=globalThis.fetch;
+  let calls=0;
+  try{
+    globalThis.fetch=async()=>{calls++;return new Response(JSON.stringify({result:{tools:[]}}));};
+    for(const url of [
+      'http://example.invalid:47831/mcp',
+      'https://127.0.0.1:47831/mcp',
+      'http://127.0.0.1:47831/unrelated',
+      'http://127.0.0.1:47831/mcp?other=1',
+      'http://127.0.0.1:47831/mcp#fragment',
+      'http://user@127.0.0.1:47831/mcp',
+      'http://127.0.0.1:80/mcp'
+    ])await assert.rejects(fetchToolSchema(url),/SCHEMA_ENDPOINT_DENIED/);
+    await assert.rejects(evaluateSchemaContinuity({
+      oldUrl:'http://127.0.0.1:47831/mcp',
+      candidateUrl:'http://127.0.0.1:47832/mcp',
+      routerUrl:'http://example.invalid:47831/router/status'
+    }),/SCHEMA_ENDPOINT_DENIED/);
+    assert.equal(calls,0,'invalid URL must not reach transport');
+  }finally{globalThis.fetch=original;}
+});
+
+test('schema gate refuses redirects without contacting redirect target',async()=>{
+  let redirected=0;
+  const dest=server((_req,res)=>{redirected++;res.writeHead(200,{'content-type':'application/json','connection':'close'});res.end(JSON.stringify({result:{tools:[]}}));});
+  const destPort=await listen(dest);
+  const source=server((_req,res)=>{res.writeHead(307,{location:'http://127.0.0.1:'+destPort+'/mcp','connection':'close'});res.end();});
+  try{
+    const port=await listen(source);
+    await assert.rejects(fetchToolSchema('http://127.0.0.1:'+port+'/mcp'));
+    assert.equal(redirected,0);
+  }finally{
+    if(source.listening)await close(source);
+    await close(dest);
+  }
+});
