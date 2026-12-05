@@ -1,10 +1,29 @@
 // Spawned only by tests, always in a test-created temporary directory.
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { WorkflowStore } from '../src/workflow-store.mjs';
-const [mode, root] = process.argv.slice(2);
-if (!root || !['crash','crash-write','race','transaction-crash'].includes(mode)) throw Error('invalid fixture');
+// The subprocess can only reopen its real native owner-private test fixture;
+// an argv-supplied path must not select the WorkflowStore or effect receipts.
+// A child launched from user-controlled arguments must select a canonical,
+// code-owned fixture case, never treat an arbitrary argv string as effect
+// authority or a writable journal operation.
+const WORKER_MODES=Object.freeze({
+  'crash':'crash','crash-write':'crash-write','race':'race',
+  'transaction-crash':'transaction-crash'
+});
+const mode=Object.hasOwn(WORKER_MODES,process.argv[2])
+  ?WORKER_MODES[process.argv[2]]:null;
+if(mode===null||process.argv.length!==3)throw Error('invalid fixture');
+const root=fs.realpathSync.native(process.cwd());
+const temporary=fs.realpathSync.native(os.tmpdir());
+const st=fs.lstatSync(root);
+if(path.dirname(root)!==temporary
+  ||!/^rc-(?:memory|autonomy)-[A-Za-z0-9]{6}$/.test(path.basename(root))
+  ||!st.isDirectory()||st.isSymbolicLink()
+  ||(process.platform!=='win32'&&(st.uid!==process.getuid()
+    ||(st.mode&0o077)!==0)))throw Error('WORKFLOW_PRIVATE_TEST_FIXTURE_REQUIRED');
 const options={
  directory:path.join(root,'memory'),allowedRoots:[root],device:'fixture',configSha256:'1'.repeat(64),
  authority:{profileId:'default',tier:'FULL_POWER',capabilities:['filesystem.full','workflow.durable','workflow.scheduler']},

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { migrateCapabilityConfig, compareCapabilityState, normalizeCapabilityProfile } from '../src/capability-profile.mjs';
-import { applyProjectRunnerConfig } from '../src/project-runner-config.mjs';
+import { applyProjectRunnerBoundary } from '../src/project-runner-config.mjs';
 
 function parse(argv) {
   const out = { requestPower: false, requestStandard: false, requestGui: undefined, disableCapabilities: [], enableCapabilities: [] };
@@ -71,7 +71,7 @@ let result = migrateCapabilityConfig({
   disableCapabilities: args.disableCapabilities,
   enableCapabilities: args.enableCapabilities
 });
-const runner = applyProjectRunnerConfig(result.config);
+const runner = applyProjectRunnerBoundary(result.config);
 runner.config.capabilityProfile = normalizeCapabilityProfile(runner.config.capabilityProfile, runner.config, { id: args.profileId, legacyExplicit: !!existingConfig });
 result = { ...result, config: runner.config, profile: runner.config.capabilityProfile };
 result.sha256 = createHash('sha256').update(JSON.stringify(result.config, null, 2) + '\n').digest('hex');

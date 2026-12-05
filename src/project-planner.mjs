@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
+import { constants } from 'node:fs';
 import { mkdtemp, writeFile, open, lstat, rm, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { assertNoCodexDelegatingScript, assertNoCodexExecutable, commanderChildEnv } from './no-codex-policy.mjs';
+import { WINDOWS_SYSTEM_TASKKILL_EXE } from './platform.mjs';
 
 const MAX_INPUT_BYTES = 512 * 1024;
 const FIELDS = ['action', 'tool', 'argumentsJson', 'summary'];
@@ -25,6 +27,33 @@ function fail(code) {
   const error = new Error(code);
   error.code = code;
   return error;
+}
+
+// The local Ollama adapter emits these fixed codes on stderr. Preserve only
+// an exact allowlisted code; never retain or expose arbitrary provider output.
+const SAFE_LOCAL_OLLAMA_FAILURES = new Set([
+  'LOCAL_OLLAMA_OWNER_KEY_UNAVAILABLE',
+  'LOCAL_OLLAMA_OWNER_KEY_UNTRUSTED',
+  'LOCAL_OLLAMA_OWNER_KEY_INVALID',
+  'LOCAL_OLLAMA_MODEL_NOT_CONFIGURED',
+  'LOCAL_OLLAMA_INPUT_TOO_LARGE',
+  'LOCAL_OLLAMA_INVALID_CONFIG',
+  'LOCAL_OLLAMA_HTTP_UNAVAILABLE',
+  'LOCAL_OLLAMA_REQUEST_TIMEOUT',
+  'LOCAL_OLLAMA_RESPONSE_TOO_LARGE',
+  'LOCAL_OLLAMA_INVALID_HTTP_JSON',
+  'LOCAL_OLLAMA_INVALID_CONTENT',
+  'LOCAL_OLLAMA_INVALID_MODEL_JSON',
+  'LOCAL_OLLAMA_INVALID_PROPOSAL',
+  'LOCAL_OLLAMA_INVALID_ARGUMENTS',
+  'LOCAL_OLLAMA_BLOCK_WITH_TOOL',
+  'LOCAL_OLLAMA_TOOL_NOT_ADMITTED',
+  'LOCAL_OLLAMA_FAILED'
+]);
+
+function safeLocalOllamaFailureCode(line) {
+  const code = String(line ?? '').replace(/\r$/, '');
+  return SAFE_LOCAL_OLLAMA_FAILURES.has(code) ? `PLANNER_${code}` : null;
 }
 
 function boundedInteger(value, fallback, minimum, maximum) {
@@ -96,32 +125,37 @@ function inspectCodexEvents(text) {
 }
 
 async function readFinalFile(finalPath, remainingBytes) {
-  let stat;
-  try { stat = await lstat(finalPath); } catch { throw fail('PLANNER_INCOMPLETE_RESULT'); }
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw fail('PLANNER_INVALID_RESULT_FILE');
-  if (stat.size > remainingBytes) throw fail('PLANNER_OUTPUT_LIMIT');
-  const file = await open(finalPath, 'r');
+  let file;
   try {
-    const actual = await file.stat();
-    if (!actual.isFile() || actual.nlink !== 1 || actual.dev !== stat.dev || actual.ino !== stat.ino) {
+    file=await open(finalPath,constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0));
+  } catch(e) {
+    throw fail(e.code==='ENOENT'?'PLANNER_INCOMPLETE_RESULT':'PLANNER_INVALID_RESULT_FILE');
+  }
+  try {
+    const actual=await file.stat({bigint:true}),before=await lstat(finalPath,{bigint:true});
+    const regular=s=>s.isFile()&&!s.isSymbolicLink()&&s.nlink===1n;
+    const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size
+      &&a.mode===b.mode&&a.nlink===b.nlink&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;
+    if(!regular(actual)||!regular(before)||!same(actual,before))throw fail('PLANNER_INVALID_RESULT_FILE');
+    if(actual.size>BigInt(remainingBytes))throw fail('PLANNER_OUTPUT_LIMIT');
+    const buffer=Buffer.alloc(Number(actual.size));
+    let offset=0;
+    while(offset<buffer.length){
+      const {bytesRead}=await file.read(buffer,offset,buffer.length-offset,offset);
+      if(bytesRead<=0)throw fail('PLANNER_INVALID_RESULT_FILE');
+      offset+=bytesRead;
+    }
+    const after=await file.stat({bigint:true}),current=await lstat(finalPath,{bigint:true});
+    if(after.size>BigInt(remainingBytes))throw fail('PLANNER_OUTPUT_LIMIT');
+    if(!regular(after)||!regular(current)||!same(actual,after)||!same(after,current))
       throw fail('PLANNER_INVALID_RESULT_FILE');
-    }
-    // Cap the read itself, including a concurrently growing result file.
-    const buffer = Buffer.alloc(remainingBytes + 1);
-    let offset = 0;
-    while (offset < buffer.length) {
-      const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, offset);
-      if (bytesRead === 0) break;
-      offset += bytesRead;
-    }
-    if (offset > remainingBytes) throw fail('PLANNER_OUTPUT_LIMIT');
-    return buffer.subarray(0, offset).toString('utf8');
+    return buffer.toString('utf8');
   } finally { await file.close(); }
 }
 
 function runProcess(executable, args, input, { cwd, timeoutMs, maxOutputBytes, signal, allowCodex = false }) {
   return new Promise((resolve, reject) => {
-    let child, timer, killTimer, failure, done = false, bytes = 0;
+    let child, timer, killTimer, failure, done = false, bytes = 0, stderrLine = '', stderrLineComplete = false;
     const chunks = [];
     const settle = (error, value) => {
       if (done) return;
@@ -137,7 +171,7 @@ function runProcess(executable, args, input, { cwd, timeoutMs, maxOutputBytes, s
       if (!child?.pid) { settle(error); return; }
       // Kill the process tree, not just the CLI. Never invoke a shell.
       if (process.platform === 'win32') {
-        const killer = spawn(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
+        const killer = spawn(WINDOWS_SYSTEM_TASKKILL_EXE,
           ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, shell: false, stdio: 'ignore' });
         killer.once('error', () => { try { child.kill('SIGKILL'); } catch {} });
         killer.once('close', () => { try { child.kill('SIGKILL'); } catch {} });
@@ -170,11 +204,26 @@ function runProcess(executable, args, input, { cwd, timeoutMs, maxOutputBytes, s
       if (done || failure) return;
       bytes += chunk.length;
       if (bytes > maxOutputBytes) terminate(fail('PLANNER_OUTPUT_LIMIT'));
-      // Provider diagnostics may contain context or credentials; never retain them.
+      // Retain at most one short first line in memory. It is surfaced only if
+      // it exactly matches a fixed local-adapter code; all other stderr is lost.
+      if (!stderrLineComplete) {
+        const text = chunk.toString('utf8');
+        const newline = text.indexOf('\n');
+        const firstLine = newline >= 0 ? text.slice(0, newline) : text;
+        const remaining = 64 - Buffer.byteLength(stderrLine, 'utf8');
+        if (remaining > 0) {
+          stderrLine += Buffer.from(firstLine, 'utf8').subarray(0, remaining).toString('utf8');
+        }
+        if (newline >= 0 || Buffer.byteLength(stderrLine, 'utf8') >= 64) stderrLineComplete = true;
+      }
     });
     child.once('close', (code, exitSignal) => {
       if (failure) { settle(failure); return; }
-      if (code !== 0 || exitSignal) { settle(fail('PLANNER_EXIT_FAILED')); return; }
+      if (code !== 0 || exitSignal) {
+        const safeCode = exitSignal ? null : safeLocalOllamaFailureCode(stderrLine);
+        settle(fail(safeCode ?? 'PLANNER_EXIT_FAILED'));
+        return;
+      }
       settle(null, { stdout: Buffer.concat(chunks).toString('utf8'), bytes });
     });
     signal?.addEventListener('abort', abort, { once: true });
@@ -191,7 +240,7 @@ function runProcess(executable, args, input, { cwd, timeoutMs, maxOutputBytes, s
 export function createCommandPlanner(config, { allowCodex = false } = {}) {
   if (config?.kind === 'codex' && !allowCodex) throw fail('PLANNER_PROVIDER_FORBIDDEN');
   if (!config || !['codex', 'claude', 'command'].includes(config.kind)) throw fail('PLANNER_INVALID_CONFIG');
-  const { kind, executable, model } = config;
+  const { kind, executable, model, modelFamily, reasoningEffort, executionMode, profileVersion } = config;
   const args = config.args ?? [];
   assertNoCodexExecutable(executable, { allowCodex });
   if (typeof executable !== 'string' || !executable || executable.includes('\0')
@@ -200,18 +249,29 @@ export function createCommandPlanner(config, { allowCodex = false } = {}) {
       || (model !== undefined && (typeof model !== 'string' || !model || model.length > 160 || /[\x00-\x1f]/.test(model)))) {
     throw fail('PLANNER_INVALID_CONFIG');
   }
+  for (const [field, maximum] of Object.entries({modelFamily:128,reasoningEffort:32,executionMode:64,profileVersion:64})) {
+    const value=config[field];
+    if(value!==undefined&&(typeof value!=='string'||!value||value.length>maximum||/[\x00-\x1f]/.test(value))) {
+      throw fail('PLANNER_INVALID_CONFIG');
+    }
+  }
   const launchArgs = [...args];
   const configuredTimeoutMs = boundedInteger(config.timeoutMs, 30000, 10, 600000);
   const timeoutMs = Math.min(configuredTimeoutMs, 30000);
   const maxOutputBytes = boundedInteger(config.maxOutputBytes, 2 * 1024 * 1024, 64, 16 * 1024 * 1024);
   return {
     describe() {
-      return {
+      const description={
         kind, model: model ?? null, timeoutMs, maxOutputBytes,
         mode: 'proposal-only', available: kind !== 'claude',
         controls: kind === 'codex' ? 'read-only-disabled-action-features-and-event-validation'
           : kind === 'command' ? 'trusted-command-process' : 'qualification-required'
       };
+      if(modelFamily!==undefined)description.modelFamily=modelFamily;
+      if(reasoningEffort!==undefined)description.reasoningEffort=reasoningEffort;
+      if(executionMode!==undefined)description.executionMode=executionMode;
+      if(profileVersion!==undefined)description.profileVersion=profileVersion;
+      return description;
     },
     async plan(context, { signal } = {}) {
       if (kind === 'claude') throw fail('PLANNER_PROVIDER_UNAVAILABLE');
@@ -222,7 +282,19 @@ export function createCommandPlanner(config, { allowCodex = false } = {}) {
       if (Buffer.byteLength(serialized, 'utf8') > MAX_INPUT_BYTES) throw fail('PLANNER_INPUT_LIMIT');
       let scratch, scratchRoot, cleanupSafe = true;
       try {
-        await assertNoCodexDelegatingScript(executable, launchArgs, process.cwd(), { allowCodex });
+        // Do not resolve an operator-configured process through PATH or a
+        // transient working directory. Bind the launch to an existing,
+        // canonical executable rather than a relative/bare program name.
+        if (!path.isAbsolute(executable)) throw fail('PLANNER_START_FAILED');
+        let pinnedExecutable;
+        try {
+          pinnedExecutable = await realpath(executable);
+          const info = await lstat(pinnedExecutable);
+          if (!info.isFile() || info.isSymbolicLink()
+              || (process.platform !== 'win32' && (info.mode & 0o111) === 0))
+            throw fail('PLANNER_START_FAILED');
+        } catch { throw fail('PLANNER_START_FAILED'); }
+        await assertNoCodexDelegatingScript(pinnedExecutable, launchArgs, process.cwd(), { allowCodex });
         scratchRoot = await realpath(os.tmpdir());
         scratch = await realpath(await mkdtemp(path.join(scratchRoot, 'rc-project-planner-')));
         let commandArgs = [...launchArgs];
@@ -241,7 +313,7 @@ export function createCommandPlanner(config, { allowCodex = false } = {}) {
           commandArgs.push('-');
           input = INSTRUCTIONS + serialized;
         }
-        const result = await runProcess(executable, commandArgs, input, { cwd: scratch, timeoutMs, maxOutputBytes, signal, allowCodex });
+        const result = await runProcess(pinnedExecutable, commandArgs, input, { cwd: scratch, timeoutMs, maxOutputBytes, signal, allowCodex });
         if (signal?.aborted) throw fail('PLANNER_ABORTED');
         if (kind === 'command') return parseProposal(result.stdout);
         inspectCodexEvents(result.stdout);

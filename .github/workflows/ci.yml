@@ -1,7 +1,11 @@
 name: CI
 
+# A feature branch with a PR receives one required CI job from pull_request.
+# Retain CI for accepted main pushes and all release/other tag pushes.
 on:
   push:
+    branches: [main]
+    tags: ['**']
   pull_request:
 
 permissions:
@@ -12,7 +16,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        # 26.04 from mutable ubuntu-latest broke signed GUI package fetches
+        # in hosted CI; keep the Linux QA image aligned with installer QA.
+        os: [windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -21,16 +27,63 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '22'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: '8.0.427'
+      - name: Build and verify the pinned Windows Job Object runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/windows-job-runner/verify-windows-job-runner.ps1 -Ensure
+      - name: Verify exactly one required CI context per pull request
+        run: node --test test/ci-single-required-context.test.mjs
       - name: Verify large-file transfer preflight safety on both platforms
         run: node --test tools/commander-transfer-mesh/large-transfer-preflight.test.mjs
       - name: Install Linux GUI helper dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
+          # Limit index updates to signed Ubuntu sources; unrelated vendor feeds can return 403.
+          test -f /etc/apt/sources.list.d/ubuntu.sources
+          bash tools/ci-ubuntu-apt-dns-recover.sh
+          sudo apt-get update \
+            -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources \
+            -o Dir::Etc::sourceparts=-
           sudo apt-get install --yes python3-gi gir1.2-gdkpixbuf-2.0 gnome-shell-common
+      - name: Validate isolated 0.11 QA manifest and negative version cases
+        run: node --test test/isolated-qa-policy.test.mjs
+      - name: Check prerelease SemVer and updater fail-closed rules
+        run: node --test test/semver-release.test.mjs
+      - name: Verify V1-01 worker grants and native owner bridge
+        run: npm run test:v1-01-worker-grants
+      - name: Verify owned browser cleanup and backend affinity
+        run: node --test test/browser-backend-affinity.test.mjs test/browser-owned-end-confirmation.test.mjs test/browser-firefox-cleanup-retry.test.mjs test/browser-process.test.mjs test/browser-lease-store.test.mjs test/hybrid-capability-discovery.test.mjs
+      - name: Verify pinned G1 source digest and negative release admission
+        run: node --test test/v101-g1-release-coverage.test.mjs test/v101-v2-protected-dispatcher.test.mjs
+      - name: Verify V1/V2 source pin contract and browser path-admission negatives
+        run: node --test test/v101-interop-source-pin-contract.test.mjs test/browser-owner-source-trust.test.mjs test/browser-trusted-executable-search.test.mjs && node --test --test-name-pattern="Firefox WebDriver helper ignores an untrusted geckodriver injected into PATH" test/browser-firefox-native.test.mjs
+      - name: Execute Git-pinned V1/V2 source interoperability (NoPromote)
+        run: node tools/v1-01/run-ci-pinned-v2-interop.mjs
+      - name: Verify V1-07 signed worker identity and durable registry
+        run: npm run test:v1-07-worker-identity
+      - name: Verify v0.12 owner-bound Worker admission and real DPAPI custody
+        run: npm run test:v012-owner-worker-admission
+      - name: Verify bounded command timeout policy on all execution routes
+        run: npm run test:timeout-bounds
+      # Keep R157's validated Windows qualification command grammar intact.
+      # Run shared installer QA once per OS, as one independent CI step.
+      - name: Verify Browser Core companion, packed byte integrity and extension pairing (NoPromote)
+        run: node --test test/browser-companion-bridge.test.mjs test/verify-compiled-companion.test.mjs test/browser-companion-targets.test.mjs
+      - name: Verify universal installer transactions and native parity contracts
+        run: npm run test:universal-install
+      - name: Reject specialist payloads in public Release ZIPs (negative fixtures)
+        if: runner.os == 'Linux'
+        run: python3 tools/check-public-release-boundary.py --self-test
       - name: Run qualification check with bounded Windows file concurrency
         if: runner.os == 'Windows'
         run: node tools/run-bounded-test-script.mjs --script check --concurrency 1 --prioritize-sensitive 1
+      - name: Verify Linux owner Tunnel enrollment profile isolation
+        if: runner.os == 'Linux'
+        run: node --test test/linux-owner-tunnel-enrollment-directory.test.mjs
       - name: Run full check suite
         if: runner.os != 'Windows'
         run: npm run check

@@ -1,5 +1,7 @@
 # Engineering decisions and evidence
 
+> **Historical knowledge retained through the two-parent v0.12 unification bridge.** Version-specific current release authority is [RELEASE_AUTHORITY.md](RELEASE_AUTHORITY.md); older references below are provenance, not present-day Stable or fleet acceptance.
+
 Updated: 2026-09-26. Current immutable published-release authority is [v0.9.1](RELEASE_0.9.1.md). [v0.9.3](RELEASE_0.9.3.md) is the current Linux-completeness candidate; v0.9.2 is an unpublished installer-cleanup candidate; v0.8.38, v0.8.39 and v0.8.40 remain historical unpublished tags. This public index separates reusable engineering decisions from historical deployment observations.
 
 ## Current guarantees and their regression locations

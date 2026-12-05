@@ -1,12 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import {spawnSync} from 'node:child_process';
+import os from 'node:os';
 const ext=await readFile(new URL('../gnome-extension/chatgpt-remote-commander-linux-safe-v2@god13emad/extension.js',import.meta.url),'utf8');
 const helper=await readFile(new URL('../tools/gui-control-linux.py',import.meta.url),'utf8');
 const controller=await readFile(new URL('../src/gui-tools-windows.mjs',import.meta.url),'utf8');
 const shell=await readFile(new URL('../src/power-tools-v0.3.mjs',import.meta.url),'utf8');
 const updater=await readFile(new URL('../auto-update-linux.sh',import.meta.url),'utf8');
 const installer=await readFile(new URL('../tools/install-gnome-gui-extension.sh',import.meta.url),'utf8');
+test('GNOME native helper pins owner token and stop paths; redirected environment blocks input', {
+ skip:process.platform!=='linux'
+},()=>{
+ const script=[
+  'import importlib.machinery,importlib.util,os,pwd,sys',
+  'from pathlib import Path',
+  'loader=importlib.machinery.SourceFileLoader("native_gui",sys.argv[1])',
+  'spec=importlib.util.spec_from_loader(loader.name,loader)',
+  'm=importlib.util.module_from_spec(spec);loader.exec_module(m)',
+  'home=Path(pwd.getpwuid(os.getuid()).pw_dir)',
+  'assert m.TOKEN_PATH==str(home/".config/chatgpt-remote-commander/gui-extension-token")',
+  'assert m.GLOBAL_STOP==str(home/".local/state/chatgpt-remote-commander/GUI_STOP")',
+  'assert m.owner_environment_valid() is False',
+  'assert m.stopped({"stopFile":"/tmp/forged/var/GUI_STOP"}) is True',
+  'assert m.token() is None',
+  'print("GNOME_NATIVE_OWNER_CREDENTIALS_AND_STOP_PASS")'
+ ].join('\n');
+ const env={...process.env,HOME:'/tmp/rc012-forged-home',
+  XDG_CONFIG_HOME:'/tmp/rc012-forged-config',XDG_STATE_HOME:'/tmp/rc012-forged-state'};
+ const result=spawnSync('/usr/bin/python3',['-I','-B','-c',script,new URL('../tools/gui-control-linux.py',import.meta.url).pathname],
+   {env,encoding:'utf8',timeout:10000});
+ assert.equal(result.status,0,result.stderr||result.stdout);
+ assert.match(result.stdout,/GNOME_NATIVE_OWNER_CREDENTIALS_AND_STOP_PASS/);
+});
+
 test('GNOME extension never creates or injects raw virtual input',()=>{
   for(const re of [/create_virtual_device\s*\(/,/notify_keyval\s*\(/,/notify_button\s*\(/,/notify_absolute_motion\s*\(/,/notify_relative_motion\s*\(/,/\bxdotool\b/i,/\bXTEST\b/i]) assert.doesNotMatch(ext,re);
   assert.match(ext,/get_current_time_roundtrip/); assert.match(ext,/GUI_INPUT_MUST_USE_MUTTER_REMOTE_DESKTOP/); assert.match(ext,/this\._service\?\.destroy\(\)/);
@@ -61,4 +88,11 @@ test('literal text uses Mutter clipboard plus physical keycodes, never extension
   assert.match(helper,/clipboard_restore\(saved\)/); assert.match(helper,/GUI_CLIPBOARD_OWNER_NOT_CONFIRMED/);
   assert.match(helper,/clipboard_owner_generation/); assert.match(helper,/clipboard_session_is_owner/);
   assert.doesNotMatch(helper,/NotifyKeyboardKeysym/);
+});
+
+test('GNOME owner window inventory reports real monitor index and frame rectangle',()=>{
+ assert.match(ext,/w\.get_monitor\(\)/);
+ assert.match(ext,/w\.get_frame_rect\(\)/);
+ assert.match(ext,/screenIndex/);
+ assert.match(ext,/bounds=\{left:rect\.x,top:rect\.y,width:rect\.width,height:rect\.height\}/);
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { applyProjectRunnerConfig, discoverQualifiedProjectProvider, mergeExplicitOwnerRunnerPolicy } from '../src/project-runner-config.mjs';
+import { applyProjectRunnerConfig, applyProjectRunnerBoundary, discoverQualifiedProjectProvider, mergeExplicitOwnerRunnerPolicy } from '../src/project-runner-config.mjs';
 import { normalizeCapabilityProfile } from '../src/capability-profile.mjs';
 
 function temp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'rc-runner-config-')); }
@@ -72,6 +72,29 @@ test('Codex executable is forbidden even if disguised as command provider', () =
   const result=applyProjectRunnerConfig(cfg,{platform:'win32'});
   assert.equal(result.status,'CODEX_FORBIDDEN');
   assert.equal(result.config.durableWorkflows.runner.enabled,false);
+});
+
+test('owner config cannot disguise Codex as an explicit command or Claude provider via executable alias', t => {
+  const root=temp();
+  try {
+    const target=path.join(root,process.platform==='win32'?'codex.exe':'codex');
+    const disguised=path.join(root,process.platform==='win32'?'planner.exe':'planner');
+    fs.writeFileSync(target,'synthetic codex test executable',{mode:0o700});
+    try {fs.symlinkSync(target,disguised,'file');}
+    catch(error) {
+      if(['EPERM','EACCES','ENOTSUP','ENOSYS'].includes(error?.code))
+        return t.skip('Filesystem does not permit symlinks for this test');
+      throw error;
+    }
+    for(const kind of ['command','claude']){
+      const cfg=base({runner:{enabled:true,autoTick:true,provider:{kind,executable:disguised}}});
+      const result=applyProjectRunnerConfig(cfg,{platform:process.platform});
+      assert.equal(result.status,'CODEX_FORBIDDEN',kind);
+      assert.equal(result.config.durableWorkflows.runner.enabled,false,kind);
+      assert.equal(result.config.durableWorkflows.runner.autoTick,false,kind);
+      assert.equal(result.config.durableWorkflows.runner.provider.kind,'disabled',kind);
+    }
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
 test('explicit non-Codex command runner may be preserved but is never auto-created', () => {
@@ -184,4 +207,160 @@ test('primary policy merge refuses unauthorized canonical runner and non-histori
     assert.equal(preserved.status,'ACTIVE_POLICY_PRESERVED');
     assert.equal(preserved.config.durableWorkflows.runner.provider.reason,'EXPLICITLY_DISABLED');
   } finally { fs.rmSync(root,{recursive:true,force:true}); }
+});
+
+test('explicit single-planner runner stays single-planner across update normalization', () => {
+  const root=temp();
+  try {
+    const executable=makeCommand(root,'linux');
+    const original={
+      enabled:true, autoTick:false,
+      provider:{kind:'command',executable,timeoutMs:30000,maxOutputBytes:4096},
+      allowedTools:['read_text'],maxActions:2,maxPlannerCalls:2,maxDurationMs:120000,
+      adaptive:{enabled:false,maxExtensions:0},worker:{enabled:false,maxArtifactBytes:4096}
+    };
+    const result=applyProjectRunnerConfig(base({runner:original}),{platform:'linux'});
+    assert.equal(result.status,'PRESERVED_EXPLICIT_NON_CODEX_PROVIDER');
+    const actual=result.config.durableWorkflows.runner;
+    assert.equal(Object.hasOwn(actual,'team'),false,'normalization must not opt in a two-worker planner');
+    assert.equal(actual.autoTick,false);
+    assert.deepEqual(actual.allowedTools,['read_text']);
+    assert.equal(actual.maxPlannerCalls,2);
+    assert.deepEqual(actual.worker,original.worker);
+  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+});
+test('explicitly authorized valid team stays unchanged', () => {
+  const root=temp();
+  try {
+    const team={workers:[{id:'reviewer',role:'Review before proposing'}],maxParallel:1};
+    const config=base({runner:{enabled:true,autoTick:false,provider:{
+      kind:'command',executable:makeCommand(root,'linux')
+    },team}});
+    const result=applyProjectRunnerConfig(config,{platform:'linux'});
+    assert.deepEqual(result.config.durableWorkflows.runner.team,team);
+  } finally {fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('explicit runner without optional worker maxArtifactBytes preserves omission across upgrade',()=>{
+ const root=temp();
+ try{
+  const executable=makeCommand(root,'linux');
+  const first=base({runner:{
+    enabled:true,autoTick:false,provider:{kind:'command',executable,timeoutMs:30000,maxOutputBytes:4096},
+    allowedTools:['read_text'],maxActions:2,maxPlannerCalls:2,maxDurationMs:120000,
+    adaptive:{enabled:false,maxExtensions:0},worker:{enabled:true}
+  }});
+  const result=applyProjectRunnerConfig(first,{platform:'linux'});
+  assert.equal(result.status,'PRESERVED_EXPLICIT_NON_CODEX_PROVIDER');
+  assert.deepEqual(result.config.durableWorkflows.runner.worker,{enabled:true});
+  const second=applyProjectRunnerConfig(result.config,{platform:'linux'});
+  assert.deepEqual(second.config.durableWorkflows.runner,result.config.durableWorkflows.runner);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('runner normalization never opts in absent or nonboolean automation flags', () => {
+  for (const enabled of [undefined, false, true, 'true', 1, null]) {
+    const runner={enabled:true,provider:{kind:'command',executable:process.execPath},
+      autoTick:enabled,adaptive:{enabled},worker:{enabled}};
+    const actual=applyProjectRunnerConfig(base({runner})).config.durableWorkflows.runner;
+    assert.equal(actual.autoTick,enabled===true);
+    assert.equal(actual.adaptive.enabled,enabled===true);
+    assert.equal(actual.worker.enabled,enabled===true);
+  }
+});
+
+test('Codex executable admission rejects other-user-mutable binary and retains safe owner symlink', {skip:process.platform==='win32'}, () => {
+  const root=temp();
+  try{
+    const target=path.join(root,'actual-codex-binary');
+    const alias=path.join(root,'codex');
+    fs.writeFileSync(target,'stub',{mode:0o755});
+    fs.symlinkSync(target,alias);
+    const cfg=base({runner:{enabled:true,autoTick:false,provider:{kind:'codex',executable:alias}}});
+    cfg.powerMode.codexControl={allowLaunch:true};
+    const safe=applyProjectRunnerConfig(cfg,{platform:process.platform});
+    assert.equal(safe.status,'PRESERVED_EXPLICIT_OWNER_CODEX_PROVIDER');
+    fs.chmodSync(target,0o777);
+    const unsafe=applyProjectRunnerConfig(cfg,{platform:process.platform});
+    assert.equal(unsafe.status,'CODEX_FORBIDDEN');
+    assert.equal(unsafe.config.durableWorkflows.runner.enabled,false);
+    fs.chmodSync(target,0o755);
+    fs.chmodSync(root,0o777);
+    const parentMutable=applyProjectRunnerConfig(cfg,{platform:process.platform});
+    assert.equal(parentMutable.status,'CODEX_FORBIDDEN');
+    assert.equal(parentMutable.config.durableWorkflows.runner.enabled,false);
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('owner custody cannot be bypassed with a caller-provided platform', () => {
+  const root=temp();
+  try{
+    const executable=path.join(root,process.platform==='win32'?'codex.exe':'codex');
+    fs.writeFileSync(executable,'stub');
+    if(process.platform!=='win32')fs.chmodSync(executable,0o777);
+    const cfg=base({runner:{enabled:true,autoTick:true,provider:{kind:'codex',executable}}});
+    cfg.powerMode.codexControl={allowLaunch:true};
+    const forgedPlatform=process.platform==='win32'?'linux':'win32';
+    const result=applyProjectRunnerConfig(cfg,{platform:forgedPlatform});
+    assert.equal(result.status,'CODEX_FORBIDDEN');
+    assert.equal(result.config.durableWorkflows.runner.enabled,false);
+    assert.equal(result.config.durableWorkflows.runner.autoTick,false);
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('shared boundary preserves approved runner while isolating unrelated runtime data',()=>{
+ const cfg=base({runner:{enabled:true,autoTick:false,provider:{
+   kind:'command',executable:process.execPath,timeoutMs:80000
+ },allowedTools:['read_text'],maxActions:2}});
+ cfg.runtimeState='untrusted-runtime-state';
+ cfg.auditLog='untrusted-audit';
+ cfg.allowedRoots=['untrusted-root'];
+ cfg.durableWorkflows.directory='untrusted-workflow-dir';
+ const previous=JSON.stringify(cfg);
+ const result=applyProjectRunnerBoundary(cfg);
+ assert.equal(JSON.stringify(cfg),previous,'source config must remain immutable');
+ assert.equal(result.status,'PRESERVED_EXPLICIT_NON_CODEX_PROVIDER');
+ assert.equal(result.config.durableWorkflows.runner.enabled,true);
+ assert.equal(result.config.durableWorkflows.runner.provider.timeoutMs,30000);
+ assert.equal(result.config.runtimeState,cfg.runtimeState);
+ assert.equal(result.config.auditLog,cfg.auditLog);
+ assert.deepEqual(result.config.allowedRoots,cfg.allowedRoots);
+ assert.equal(result.config.durableWorkflows.directory,cfg.durableWorkflows.directory);
+ const disabled=applyProjectRunnerBoundary({...cfg,capabilityProfile:{
+   ...cfg.capabilityProfile,tier:'STANDARD'
+ }});
+ assert.equal(disabled.config.durableWorkflows.runner.enabled,false);
+ assert.equal(disabled.status,'AUTHORITY_DISABLED');
+});
+test('shared runner boundary retains owner-authorized Codex without enabling unauthorized launch',()=>{
+ const root=temp();
+ try{
+  const executable=path.join(root,process.platform==='win32'?'codex.exe':'codex');
+  fs.writeFileSync(executable,'inert never-executed policy test fixture',{mode:0o700});
+  if(process.platform!=='win32')fs.chmodSync(executable,0o700);
+  const c=base({runner:{enabled:true,autoTick:false,provider:{
+   kind:'codex',executable,timeoutMs:30000
+  }}});
+  c.powerMode.codexControl={allowLaunch:true};
+  const original=JSON.stringify(c);
+  const allowed=applyProjectRunnerBoundary(c);
+  assert.equal(allowed.status,'PRESERVED_EXPLICIT_OWNER_CODEX_PROVIDER');
+  assert.equal(allowed.config.durableWorkflows.runner.enabled,true);
+  assert.equal(allowed.config.durableWorkflows.runner.provider.executable,executable);
+  assert.equal(JSON.stringify(c),original,'owner config must be immutable');
+  for(const deny of [
+    c=>{c.powerMode.enabled=false;},
+    c=>{c.powerMode.codexControl.allowLaunch=false;},
+    c=>{c.capabilityProfile.explicitlyAuthorized=false;},
+    c=>{c.capabilityProfile.tier='STANDARD';}
+  ]){
+   const candidate=JSON.parse(JSON.stringify(c));
+   deny(candidate);
+   candidate.runtimeState='untrusted-runtime';
+   candidate.allowedRoots=['attacker-controlled-root'];
+   const rejected=applyProjectRunnerBoundary(candidate);
+   assert.notEqual(rejected.config.durableWorkflows.runner.enabled,true);
+   assert.notEqual(rejected.status,'PRESERVED_EXPLICIT_OWNER_CODEX_PROVIDER');
+  }
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
 });

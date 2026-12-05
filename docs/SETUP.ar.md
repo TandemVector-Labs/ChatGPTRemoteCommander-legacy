@@ -1,29 +1,8 @@
 # ChatGPT Remote Commander — الإعداد الحالي
 
-> المرجع الوحيد هو [START_HERE.md](../START_HERE.md). يجب على أي مساعد AI قراءة هذا الملف أولاً وعدم خلط المسارات القديمة مع الإعداد الحالي.
+هدف الإصدار العام الأول هو v0.12.0. المصدر الحالي في حالة NoPromote وليس إصدارًا معتمدًا. استخدم حزمة NSIS لنظام Windows أو DEB لنظام Linux فقط بعد التحقق المستقل من المصدر وقبول الإصدار. لا تضع المفاتيح في المحادثة، وحافظ على الملفات الشخصية وتحقق من استدعاء system_status الحقيقي.
 
-لـ Windows استخدم أحدث Release asset. الوضع القياسي أكثر أماناً، وPower Mode مخصص فقط لجهاز موثوق لأنه يتيح نظام الملفات وShell والتحكم بالعمليات.
-
-**Windows Standard**
-
-```powershell
-& ([scriptblock]::Create((irm 'https://github.com/GOD13emad/ChatGPTRemoteCommander/releases/latest/download/install.ps1'))) -InstallPrerequisites -StartServer
-```
-
-**Windows Power**
-
-```powershell
-& ([scriptblock]::Create((irm 'https://github.com/GOD13emad/ChatGPTRemoteCommander/releases/latest/download/install.ps1'))) -InstallPrerequisites -PowerMode -StartServer
-```
-
-**Linux**
-
-```bash
-curl -fsSL --connect-timeout 15 --max-time 180 https://github.com/GOD13emad/ChatGPTRemoteCommander/releases/latest/download/install.sh | bash -s -- --install-prerequisites --start-server
-```
-
-بعد التثبيت أنشئ Secure MCP Tunnel وRuntime API key. لا تلصق المفتاح في الدردشة؛ أدخله فقط في prompt المحلي المخفي. أنشئ Custom App في ChatGPT باستخدام Connection = Tunnel وAuthentication = None ثم Scan Tools.
-
-الأيقونة: [plugin-icon.png](../assets/plugin-icon.png). إعداد Plugin: [PLUGIN_SETUP.md](PLUGIN_SETUP.md).
-
-لا تعتبر الإعداد مكتملاً حتى ينجح MCP health وTunnel ready وScan Tools واستدعاء حقيقي لـ `system_status`.
+- [START_HERE.md](../START_HERE.md)
+- [Native installer contract](UNIVERSAL_INSTALLER_V012.md)
+- [Release admission v0.12.0](RELEASE_0.12.0.md)
+- [Plugin setup](PLUGIN_SETUP.md)

@@ -56,6 +56,6 @@ External goal/acceptance/authority changes invalidate the run. Attempt, provider
 
 `node examples/project-engine/adaptive.mjs` demonstrates a deterministic proposal team noticing a missing read step, extending the plan, reading fresh evidence, writing an artifact and passing independent finalization. The example verifies nine provider invocations across three planning rounds; it uses fixture models and an owned temporary project.
 
-Regression tests exercise real process exit after plan commit, late pause, changed scope, malformed topology, duplicate receipts and insufficient team budgets. See [validation evidence](PROJECT_ENGINE_VALIDATION.md) for recorded results. The live-provider qualification from the first increment is not a live qualification of the new team/adaptive flow.
+Regression tests exercise real process exit after plan commit, late pause, changed scope, malformed topology, duplicate receipts and insufficient team budgets. See validation evidence (internal engineering evidence) for recorded results. The live-provider qualification from the first increment is not a live qualification of the new team/adaptive flow.
 
 This is milestone 4A. It does not provide unrestricted plan rewriting, parallel mutating agents, different models per role, monetary accounting, automatic scientific validation, arbitrary retry/repair loops or a comparative superiority claim. Those require separate implementation and acceptance evidence.

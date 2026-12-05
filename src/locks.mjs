@@ -29,7 +29,7 @@ function canonicalKey(value) {
 function isSameOrDescendant(parent, child) {
   if (parent === child) return true;
   const rel = path.relative(parent, child);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 function overlaps(a, b) {

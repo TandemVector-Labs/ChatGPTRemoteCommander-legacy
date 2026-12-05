@@ -9,19 +9,23 @@ import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { buildProfileInstance } from '../src/profile-instances.mjs';
+import {makeOwnerPrivateTestTemp} from './helpers/owner-private-temp.mjs';
+import { requireNonElevatedLegacyHttp } from './fixtures/legacy-http-token-admission.mjs';
 
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function freePort(){const s=net.createServer();await new Promise((r,j)=>s.listen(0,'127.0.0.1',r).once('error',j));const p=s.address().port;await new Promise(r=>s.close(r));return p;}
 function shaIf(file){try{return createHash('sha256').update(fs.readFileSync(file)).digest('hex');}catch(e){if(e.code==='ENOENT')return null;throw e;}}
 
-test('isolated profile server owns separate marker, private memory and conservative catalog',async()=>{
- const temp=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'rc-profile-http-')));
- const project=path.join(temp,'project'),state=path.join(temp,'private-state');fs.mkdirSync(project);fs.mkdirSync(state);
+test('isolated profile server owns separate marker, private memory and conservative catalog',async t=>{
+ const temp=await makeOwnerPrivateTestTemp('rc-profile-http-');
+ if(process.platform==='win32')
+   assert.equal(path.dirname(temp),fs.realpathSync.native(os.userInfo().homedir));
+ const project=path.join(temp,'project'),state=path.join(temp,'private-state');fs.mkdirSync(project,{mode:0o700});fs.mkdirSync(state,{mode:0o700});
  const p=await freePort();
  const base={host:'127.0.0.1',port:47831,allowedRoots:[project],allowedPrograms:['node','git'],maxReadBytes:524288,maxWriteBytes:524288,maxCommandMs:10000,auditLog:'var/audit.jsonl',powerMode:{enabled:true,fullFilesystem:true,allowShell:true,allowProcessControl:true,allowPermanentDelete:false,guiControl:{enabled:true}}};
  const built=buildProfileInstance({baseConfig:base,profile:'fixture-account',port:p,stateDirectory:state});
- const cfg=path.join(state,'config.json');fs.writeFileSync(cfg,built.json);
+ const cfg=path.join(state,'config.json');fs.writeFileSync(cfg,built.json,{mode:0o600});
  const liveMarker=path.join(repo,'var','mcp-runtime.json'),before=shaIf(liveMarker);
  let child,output='';
  try{
@@ -35,6 +39,10 @@ test('isolated profile server owns separate marker, private memory and conservat
    await pause(50);
   }
   assert.ok(health,`isolated server did not become healthy within 30000ms; output=${output}`);assert.equal(health.instance.profile,'fixture-account');assert.equal(health.instance.isolated,true);
+  if(!(await requireNonElevatedLegacyHttp(t,p))){
+    assert.equal(shaIf(liveMarker),before,'isolated quarantine must preserve primary marker');
+    return;
+  }
   const rpc=async(name,args={})=>{const r=await fetch('http://127.0.0.1:'+p+'/mcp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})});return r.json();};
   const status=await rpc('system_status');assert.equal(status.result.isError,false);const s=status.result.structuredContent;
   assert.equal(s.instance.profile,'fixture-account');assert.equal(s.powerMode.enabled,false);assert.equal(s.durableWorkflows.enabled,true);assert.deepEqual(s.allowedPrograms,[]);

@@ -92,10 +92,17 @@ function Start-RcTunnelWithRotatingLog(
   $psi.WorkingDirectory=$WorkingDirectory
   $psi.UseShellExecute=$false
   $psi.CreateNoWindow=$true
+  # Pin the Node logger's own Windows runtime root; inherited SystemRoot is
+  # ambient and must not select the child process search root.
+  $windowsRoot='C:\Windows'
+  if(-not(Test-Path -LiteralPath $windowsRoot -PathType Container)){throw 'WINDOWS_SYSTEM_ROOT_UNAVAILABLE'}
+  $psi.Environment['SystemRoot']=$windowsRoot
+  $psi.Environment['WINDIR']=$windowsRoot
   foreach($arg in @(
     $Runner,
     '--log-file',$LogFile,
     '--status-file',$StatusFile,
+    '--profile',$Profile,
     '--max-bytes','8388608',
     '--max-files','3',
     '--',
@@ -105,6 +112,11 @@ function Start-RcTunnelWithRotatingLog(
     '--log.file','stdout'
   )){[void]$psi.ArgumentList.Add([string]$arg)}
   $psi.Environment['CONTROL_PLANE_API_KEY']=$ApiKey
+  foreach($name in @('NODE_OPTIONS','NODE_PATH','NODE_EXTRA_CA_CERTS','NODE_V8_COVERAGE',
+    'LD_PRELOAD','LD_LIBRARY_PATH','LD_AUDIT','LD_DEBUG','DYLD_INSERT_LIBRARIES',
+    'DYLD_LIBRARY_PATH','DYLD_FRAMEWORK_PATH','DYLD_FALLBACK_LIBRARY_PATH')){
+    [void]$psi.Environment.Remove($name)
+  }
   [void]$psi.Environment.Remove('OPENAI_API_KEY')
   return [Diagnostics.Process]::Start($psi)
 }

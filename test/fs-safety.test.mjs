@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdtemp, mkdir, readFile, realpath, symlink, writeFile, rm } from 'node:fs/promises';
 import { copyPath, movePath, readAnyFile, writeAnyFile } from '../src/power-tools-v0.3.mjs';
+import { withFullPowerAccess } from './helpers/access-mode-fixtures.mjs';
 import { withPathLocks, lockStats } from '../src/locks.mjs';
 
 const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'rc-fs-root-')));
@@ -22,6 +23,7 @@ const ctx = {
     }
   }
 };
+withFullPowerAccess(ctx);
 
 try {
   await writeFile(path.join(root, 'src.txt'), 'SOURCE');
@@ -61,7 +63,12 @@ try {
 
     const fullCtx = {
       ...ctx,
-      config: { powerMode: { ...ctx.config.powerMode, fullFilesystem: true } }
+      config: {
+        capabilityProfile: {
+          tier: 'FULL_POWER', explicitlyAuthorized: true, disabledCapabilities: []
+        },
+        powerMode: { ...ctx.config.powerMode, fullFilesystem: true }
+      }
     };
     await assert.rejects(
       () => copyPath(fullCtx, { source: outside, destination: path.join(root, 'escape'), overwrite: true }),
@@ -92,6 +99,27 @@ try {
   await parentHeld;
   await child;
   assert.deepEqual(events, ['parent-start', 'parent-end', 'child']);
+
+  // A name beginning with two dots is not necessarily a parent traversal.
+  // Hold a parent while acquiring a real child with that literal name.
+  const dotChild = path.join(root, 'dir', '..cache');
+  await mkdir(dotChild);
+  let releaseDotParent;
+  let dotChildStarted = false;
+  const dotParentHeld = withPathLocks([path.join(root, 'dir')], () =>
+    new Promise(resolve => { releaseDotParent = resolve; }));
+  while (!releaseDotParent) await new Promise(resolve => setImmediate(resolve));
+  const dotChildHeld = withPathLocks([dotChild], async () => { dotChildStarted = true; });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(dotChildStarted, false, 'literal ..prefix child must wait for parent');
+    assert.equal(lockStats().queued, 1);
+  } finally {
+    releaseDotParent();
+    await Promise.all([dotParentHeld, dotChildHeld]);
+  }
+  assert.equal(dotChildStarted, true);
+  assert.equal(lockStats().queued, 0);
 
   let disjointStarted = false;
   let releaseA;

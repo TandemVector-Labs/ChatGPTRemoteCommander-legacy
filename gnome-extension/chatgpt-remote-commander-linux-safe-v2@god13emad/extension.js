@@ -10,15 +10,24 @@ const STOP_PATH=GLib.build_filenamev([GLib.get_user_state_dir(),'chatgpt-remote-
 const TOKEN_PATH=GLib.build_filenamev([GLib.get_user_config_dir(),'chatgpt-remote-commander','gui-extension-token']);
 const sleep=ms=>new Promise(resolve=>GLib.timeout_add(GLib.PRIORITY_DEFAULT,Math.max(1,ms),()=>{resolve();return GLib.SOURCE_REMOVE;}));
 const fail=code=>{throw new Error(code);};
+// Only an explicitly missing marker is clear; unsafe paths or I/O errors latch STOP.
+function stopMarkerExists(path) {
+  try {
+    Gio.File.new_for_path(path).query_info('standard::type', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+    return true;
+  } catch (error) {
+    return !(error?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND) === true);
+  }
+}
 class Service {
   constructor(){this._destroyed=false;this._token='';try{const[ok,bytes]=GLib.file_get_contents(TOKEN_PATH);if(ok)this._token=new TextDecoder().decode(bytes).trim();}catch(_) {}}
   destroy(){this._destroyed=true;this._token='';}
   _authorized(req){if(this._destroyed)fail('GUI_EXTENSION_DISABLED');if(!this._token||typeof req.auth!=='string'||req.auth.length<32||req.auth!==this._token)fail('GUI_EXTENSION_AUTH_FAILED');}
-  _stopped(req=null){if(this._destroyed)return true;if(Gio.File.new_for_path(STOP_PATH).query_exists(null))return true;const requested=req?.stopFile;return typeof requested==='string'&&requested.endsWith('/var/GUI_STOP')&&Gio.File.new_for_path(requested).query_exists(null);}
+  _stopped(req=null){if(this._destroyed)return true;if(stopMarkerExists(STOP_PATH))return true;const requested=req?.stopFile;return typeof requested==='string'&&requested.endsWith('/var/GUI_STOP')&&stopMarkerExists(requested);}
 
   _screens(){const monitors=Main.layoutManager.monitors??[],primary=Main.layoutManager.primaryIndex??0,screens=[];for(let i=0;i<monitors.length;i++){const g=monitors[i];screens.push({index:i,left:g.x,top:g.y,width:g.width,height:g.height,primary:i===primary});}return screens;}
   _windowHandle(w){if(!w)return'0';try{const id=w.get_id();if(Number.isSafeInteger(id)&&id>0)return String(id);}catch(_){}try{const id=w.get_stable_sequence();if(Number.isSafeInteger(id)&&id>0)return String(id);}catch(_){}return'0';}
-  _windowRecord(w){if(!w)return{handle:'0',title:'',processId:0,wmClass:'',focused:false};let pid=0,title='',wmClass='';try{pid=Number(w.get_pid())||0;}catch(_){}try{title=w.get_title()??'';}catch(_){}try{wmClass=w.get_wm_class()??'';}catch(_){}return{handle:this._windowHandle(w),title,processId:Number.isSafeInteger(pid)?pid:0,wmClass,focused:global.display.focus_window===w};}
+  _windowRecord(w){if(!w)return{handle:'0',title:'',processId:0,wmClass:'',focused:false};let pid=0,title='',wmClass='';try{pid=Number(w.get_pid())||0;}catch(_){}try{title=w.get_title()??'';}catch(_){}try{wmClass=w.get_wm_class()??'';}catch(_){}let screenIndex=null,bounds=null;try{const n=w.get_monitor();if(Number.isSafeInteger(n)&&n>=0&&n<this._screens().length)screenIndex=n;}catch(_){}try{const rect=w.get_frame_rect();if(rect&&[rect.x,rect.y,rect.width,rect.height].every(Number.isSafeInteger)&&rect.width>0&&rect.height>0)bounds={left:rect.x,top:rect.y,width:rect.width,height:rect.height};}catch(_){}return{handle:this._windowHandle(w),title,processId:Number.isSafeInteger(pid)?pid:0,wmClass,focused:global.display.focus_window===w,...(screenIndex===null?{}:{screenIndex}),...(bounds?{bounds}:{})};}
   _rawWindows(){const seen=new Set(),out=[];for(const actor of global.get_window_actors()){const w=actor.meta_window??actor.get_meta_window?.();if(!w)continue;const h=this._windowHandle(w);if(h==='0'||seen.has(h))continue;seen.add(h);out.push(w);}return out;}
   _snapshot(screenIndex){const screen=this._screens().find(s=>s.index===screenIndex);if(!screen)fail('GUI_MONITOR_RANGE');const f=this._windowRecord(global.display.focus_window);let workspace=-1;try{workspace=global.workspace_manager.get_active_workspace_index();}catch(_){}return{screenIndex,bounds:{left:screen.left,top:screen.top,width:screen.width,height:screen.height},foreground:f.title,processId:f.processId,handle:f.handle,wmClass:f.wmClass,workspace};}
   _sameSnapshot(a,b){if(!a||!b||!a.bounds||!b.bounds)return false;for(const k of ['left','top','width','height'])if(a.bounds[k]!==b.bounds[k])return false;return a.screenIndex===b.screenIndex&&String(a.handle??'')===String(b.handle??'')&&String(a.foreground??'')===String(b.foreground??'')&&Number(a.processId??0)===Number(b.processId??0)&&Number(a.workspace??-1)===Number(b.workspace??-1);}

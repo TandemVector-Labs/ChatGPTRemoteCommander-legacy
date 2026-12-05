@@ -9,7 +9,10 @@ on:
       - 'server-install-windows.ps1'
       - 'server-install-linux.sh'
       - 'test/installer-check.mjs'
+      - 'test/server-install-linux-apt-retry.test.mjs'
       - 'package.json'
+      - 'docs/release-train-0.11.json'
+      - 'docs/release-train-0.12.json'
       - '.github/workflows/server-install-canary.yml'
   workflow_dispatch:
 
@@ -17,7 +20,7 @@ permissions:
   contents: read
 
 env:
-  RC_SOURCE_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+  RC_SOURCE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
   RC_EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
@@ -31,12 +34,61 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 1
+          persist-credentials: false
+      # The bootstrap must build a pinned native Job Object binary when
+      # no installed runner exists; Node/Git are the tools intentionally hidden.
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '8.0.427'
+      # The checked-out SHA is authenticated by actions/checkout. Nested bootstrap
+      # must not fetch a private repository from a new unauthenticated Git context.
+      # Use a private, SHA-pinned, single-commit bare snapshot instead of secrets.
+      - name: Prepare exact offline source for private Windows server canary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $sha=[string]$env:RC_EXPECTED_COMMIT
+          $workspace=[string]$env:GITHUB_WORKSPACE
+          if($sha -notmatch '^[0-9a-f]{40}$' -or
+             (git -C $workspace rev-parse HEAD).Trim() -cne $sha){throw 'SERVER_CI_PRIVATE_SOURCE_SHA_MISMATCH'}
+          $bare=Join-Path $env:RUNNER_TEMP 'rc012-server-canary-source.git'
+          $config=Join-Path $env:RUNNER_TEMP 'rc012-server-canary-git-rewrite.config'
+          if((Test-Path -LiteralPath $bare) -or (Test-Path -LiteralPath $config)){
+            throw 'SERVER_CI_PRIVATE_SOURCE_STAGE_PREEXISTS'
+          }
+          & git -C $workspace branch rc012-ci-source $sha
+          if($LASTEXITCODE -ne 0){throw 'SERVER_CI_SOURCE_BRANCH_FAILED'}
+          & git clone --quiet --bare --no-tags --no-hardlinks $workspace $bare
+          if($LASTEXITCODE -ne 0){throw 'SERVER_CI_BARE_SOURCE_CREATE_FAILED'}
+          & git --git-dir=$bare symbolic-ref HEAD refs/heads/rc012-ci-source
+          if($LASTEXITCODE -ne 0){throw 'SERVER_CI_BARE_HEAD_SET_FAILED'}
+          if((git --git-dir=$bare rev-parse HEAD).Trim() -cne $sha -or
+             (git --git-dir=$bare rev-list --count --all).Trim() -ne '1' -or
+             (Test-Path -LiteralPath (Join-Path $bare 'objects/info/alternates'))){
+            throw 'SERVER_CI_BARE_SOURCE_PROVENANCE_INVALID'
+          }
+          & git --git-dir=$bare fsck --strict --no-reflogs --no-progress
+          if($LASTEXITCODE -ne 0){throw 'SERVER_CI_BARE_SOURCE_FSCK_FAILED'}
+          $localUri=([uri]::new([IO.Path]::GetFullPath($bare))).AbsoluteUri
+          if(-not $localUri.StartsWith('file:///')){throw 'SERVER_CI_LOCAL_SOURCE_URI_INVALID'}
+          & git config --file $config ('url.'+$localUri+'.insteadOf') 'https://github.com/GOD13emad/ChatGPTRemoteCommander.git'
+          if($LASTEXITCODE -ne 0){throw 'SERVER_CI_REWRITE_CONFIG_FAILED'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('GIT_CONFIG_GLOBAL='+$config)
+          Write-Output ('SERVER_CI_WINDOWS_PRIVATE_SOURCE_READY='+$sha)
+
       - name: Exercise Windows Server bootstrap with Node/Git absent from PATH
         shell: pwsh
         env:
           RC_GITHUB_API_TOKEN: ${{ github.token }}
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/rc012-server-canary-git-rewrite.config
         run: |
           $ErrorActionPreference='Stop'
+          $offlineConfig=Join-Path $env:RUNNER_TEMP 'rc012-server-canary-git-rewrite.config'
+          if(-not $env:GIT_CONFIG_GLOBAL -or
+             [IO.Path]::GetFullPath($env:GIT_CONFIG_GLOBAL) -ne [IO.Path]::GetFullPath($offlineConfig) -or
+             -not(Test-Path -LiteralPath $offlineConfig -PathType Leaf)){
+            throw 'SERVER_CI_PRIVATE_GIT_REWRITE_MISSING'
+          }
           $script=Join-Path $env:GITHUB_WORKSPACE 'server-install-windows.ps1'
           $expectedVersion=(Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'package.json') -Raw | ConvertFrom-Json).version
           $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -45,7 +97,7 @@ jobs:
           $oldMachine=[Environment]::GetEnvironmentVariable('Path','Machine')
           $oldUser=[Environment]::GetEnvironmentVariable('Path','User')
           try {
-            $minimal="$env:ProgramFiles\PowerShell\7;$env:windir\System32;$env:windir;$env:windir\System32\Wbem"
+            $minimal="$env:ProgramFiles\PowerShell\7;$env:ProgramFiles\dotnet;$env:windir\System32;$env:windir;$env:windir\System32\Wbem"
             [Environment]::SetEnvironmentVariable('Path',$minimal,'Machine')
             [Environment]::SetEnvironmentVariable('Path',$null,'User')
             $env:Path=$minimal
@@ -54,12 +106,35 @@ jobs:
             $installDir=Join-Path $env:RUNNER_TEMP 'rc-server-app'
             & $script -SourceRef $env:RC_SOURCE_REF -ExpectedCommit $env:RC_EXPECTED_COMMIT -InstallDir $installDir -NoStartServer -GuiControl Off
             $manifestPath=Join-Path $env:ProgramData 'ChatGPTRemoteCommander\server-install-allowlist.json'
-            $manifest=Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-            if($manifest.resolvedCommit -ne $env:RC_EXPECTED_COMMIT){throw 'MANIFEST_COMMIT_MISMATCH'}
-            if($manifest.antivirusExclusionsAdded -ne $false){throw 'ANTIVIRUS_EXCLUSION_POLICY_VIOLATION'}
-            $names=@($manifest.artifacts | ForEach-Object {$_.name})
-            if($names -notcontains 'Node.js'){throw 'NODE_BOOTSTRAP_NOT_EVIDENCED'}
-            if($names -notcontains 'Git for Windows'){throw 'GIT_BOOTSTRAP_NOT_EVIDENCED'}
+            $devMatch=[regex]::Match($expectedVersion,'^0\.(?<minor>11|12)\.0-dev\.[1-9][0-9]*$')
+            if($devMatch.Success){
+              if(Test-Path -LiteralPath $manifestPath){throw 'DEV_PRODUCTION_ALLOWLIST_MUST_NOT_EXIST'}
+              $trainVersion='0.'+$devMatch.Groups['minor'].Value
+              $trainPath=Join-Path $installDir ("docs/release-train-$trainVersion.json")
+              if(-not(Test-Path -LiteralPath $trainPath -PathType Leaf)){throw 'DEV_MANIFEST_MISSING'}
+              $train=Get-Content -LiteralPath $trainPath -Raw | ConvertFrom-Json
+              if($train.train -cne $trainVersion -or $train.sourceVersion -cne $expectedVersion -or
+                 $train.status -cne 'INTEGRATION_CANDIDATE_NOT_FINAL' -or
+                 $train.channel -cne 'development' -or
+                 $train.isStable -ne $false -or $train.publishApproved -ne $false -or
+                 $train.autoupdateApproved -ne $false -or $train.installedPromotionApproved -ne $false -or
+                 $null -ne $train.releaseTag -or
+                 @($train.components|Where-Object {$_.required -ne $true -or $_.verified -ne $false}).Count -ne 0 -or
+                 @($train.acceptance.PSObject.Properties|Where-Object {$_.Value -ne $false}).Count -ne 0){
+                   throw 'DEV_MANIFEST_NO_PROMOTION_POLICY_INVALID'
+              }
+              Write-Output 'WINDOWS_SERVER_DEV_NOPROMOTE_MANIFEST_PASS'
+            } elseif($expectedVersion -notmatch '^\d+\.\d+\.\d+$'){
+              throw 'SERVER_CANARY_UNKNOWN_VERSION_DENIED'
+            } else {
+              $manifest=Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+              if($manifest.resolvedCommit -ne $env:RC_EXPECTED_COMMIT){throw 'MANIFEST_COMMIT_MISMATCH'}
+              if($manifest.antivirusExclusionsAdded -ne $false){throw 'ANTIVIRUS_EXCLUSION_POLICY_VIOLATION'}
+              $names=@($manifest.artifacts | ForEach-Object {$_.name})
+              if($names -notcontains 'Node.js'){throw 'NODE_BOOTSTRAP_NOT_EVIDENCED'}
+              if($names -notcontains 'Git for Windows'){throw 'GIT_BOOTSTRAP_NOT_EVIDENCED'}
+            }
+
             $pkg=Get-Content -LiteralPath (Join-Path $installDir 'package.json') -Raw | ConvertFrom-Json
             if($pkg.version -ne $expectedVersion){throw 'INSTALLED_VERSION_MISMATCH'}
             Write-Output 'WINDOWS_DISPOSABLE_SERVER_CANARY_PASS'
@@ -76,13 +151,135 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 1
+          persist-credentials: false
+      - name: Prepare exact offline source for private Linux server canary
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="$RC_EXPECTED_COMMIT"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$sha"
+          bare="$RUNNER_TEMP/rc012-server-canary-source.git"
+          test ! -e "$bare" && test ! -L "$bare"
+          git -C "$GITHUB_WORKSPACE" branch rc012-ci-source "$sha"
+          git clone --quiet --bare --no-tags --no-hardlinks "$GITHUB_WORKSPACE" "$bare"
+          git --git-dir="$bare" symbolic-ref HEAD refs/heads/rc012-ci-source
+          test "$(git --git-dir="$bare" rev-parse HEAD)" = "$sha"
+          test "$(git --git-dir="$bare" show-ref --verify --hash refs/heads/rc012-ci-source)" = "$sha"
+          test "$(git --git-dir="$bare" rev-list --count --all)" = 1
+          test ! -e "$bare/objects/info/alternates"
+          git --git-dir="$bare" fsck --strict --no-reflogs --no-progress
+          # Hosted Docker may not share the Actions checkout mount path even
+          # though its private RUNNER_TEMP bare snapshot is mounted. Materialize
+          # only these two exact committed source blobs beside that snapshot;
+          # verify each against its immutable Git blob before mounting read-only.
+          stage="$RUNNER_TEMP/rc012-server-canary-pinned-src"
+          test ! -e "$stage" && test ! -L "$stage"
+          install -d -m 700 "$stage"
+          for file in server-install-linux.sh package.json; do
+            git -C "$GITHUB_WORKSPACE" show "$sha:$file" > "$stage/$file"
+            test "$(git hash-object "$stage/$file")" = "$(git -C "$GITHUB_WORKSPACE" rev-parse "$sha:$file")"
+            chmod 600 "$stage/$file"
+          done
+          test "$(find "$stage" -mindepth 1 -maxdepth 1 -type f | wc -l)" = 2
+          printf 'RC_CI_STAGE_SOURCE=%s\n' "$stage" >> "$GITHUB_ENV"
+          printf 'RC_CI_BARE_SOURCE=%s\n' "$bare" >> "$GITHUB_ENV"
+          echo "SERVER_CI_LINUX_PRIVATE_SOURCE_READY=$sha"
       - name: Exercise Linux bootstrap in clean Ubuntu container
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm             -e RC_SOURCE_REF="$RC_SOURCE_REF"             -e RC_EXPECTED_COMMIT="$RC_EXPECTED_COMMIT"             -v "$GITHUB_WORKSPACE:/src:ro"             ubuntu:24.04 bash -lc '
+          dns_args=()
+          if ! docker run --rm ubuntu:24.04 bash -lc 'timeout 8s getent ahostsv4 archive.ubuntu.com >/dev/null && timeout 8s getent ahostsv4 security.ubuntu.com >/dev/null'; then
+            # Only GitHub-hosted ephemeral Ubuntu. HTTPS DNS bootstraps the
+            # public Ubuntu/github/nodejs hostnames; apt signatures remain on.
+            bash tools/ci-ubuntu-apt-dns-recover.sh
+            for hostname in archive.ubuntu.com security.ubuntu.com github.com nodejs.org; do
+              address="$(getent ahostsv4 "$hostname" | awk 'NR==1{print $1}')"
+              [[ "$address" =~ ^[0-9.]{7,15}$ ]] || exit 4
+              dns_args+=(--add-host "$hostname:$address")
+            done
+            docker run --rm "${dns_args[@]}" ubuntu:24.04 bash -lc 'timeout 8s getent ahostsv4 archive.ubuntu.com >/dev/null && timeout 8s getent ahostsv4 security.ubuntu.com >/dev/null'
+            echo RC_CI_DOCKER_DOH_UBUNTU_HOSTS_PASS
+          fi
+          # The minimal Ubuntu image may lack the public CA store used by the
+          # GitHub-hosted runner. Bind ONLY its trusted public certificate
+          # bundle read-only; TLS verification and Ubuntu APT signatures stay on.
+          test -s /etc/ssl/certs/ca-certificates.crt
+          ca_args=(--mount 'type=bind,source=/etc/ssl/certs/ca-certificates.crt,target=/run/rc012-ci-host-ca.crt,readonly')
+          docker run --rm "${dns_args[@]}" "${ca_args[@]}" \
+            -e RC_SOURCE_REF="$RC_SOURCE_REF" \
+            -e RC_EXPECTED_COMMIT="$RC_EXPECTED_COMMIT" \
+            -e REMOTE_COMMANDER_REPO_URL=file:///rc012-ci-source.git \
+            --mount "type=bind,source=$RC_CI_STAGE_SOURCE,target=/src,readonly" \
+            -v "$RC_CI_BARE_SOURCE:/rc012-ci-source.git:ro" \
+            ubuntu:24.04 bash -lc '
               set -euo pipefail
-              bash /src/server-install-linux.sh                 --source-ref "$RC_SOURCE_REF"                 --expected-commit "$RC_EXPECTED_COMMIT"                 --install-dir /opt/chatgpt-remote-commander/app                 --no-start
+              # Fail before APT/network if Docker cannot see the exact staged
+              # installer. Bind with --mount, never -v (which creates absent
+              # directories instead of failing) on the trusted runner host.
+              test -f /src/server-install-linux.sh && test -r /src/server-install-linux.sh
+              test -f /src/package.json && test -r /src/package.json
+              # Mirror the Linux CI helper dependency used by the D-Bus/Portal
+              # contract tests. This is isolated QA-only setup, not a desktop
+              # permission grant or a production GUI activation.
+              # Use the same official Ubuntu 24.04 signed repositories over
+              # HTTPS/443; runner network access to HTTP/80 timed out twice.
+              test "$(. /etc/os-release; echo "$VERSION_CODENAME")" = noble
+              test -f /etc/apt/sources.list.d/ubuntu.sources
+              sed -i "s#http://archive.ubuntu.com/ubuntu#https://archive.ubuntu.com/ubuntu#g; s#http://security.ubuntu.com/ubuntu#https://security.ubuntu.com/ubuntu#g" /etc/apt/sources.list.d/ubuntu.sources
+              grep -q "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" /etc/apt/sources.list.d/ubuntu.sources
+              # Persist the verified public CA for all APT invocations in this
+              # disposable container, including the later server bootstrap.
+              # A command-local option on update alone does not cover install.
+              test -s /run/rc012-ci-host-ca.crt
+              printf "%s\n" "Acquire::https::CaInfo \"/run/rc012-ci-host-ca.crt\";" > /etc/apt/apt.conf.d/99-rc012-ci-host-ca
+              apt-config dump | grep -Fx "Acquire::https::CaInfo \"/run/rc012-ci-host-ca.crt\";"
+              # A signed Ubuntu Release and its Packages.gz can briefly
+              # disagree during mirror sync (hosted run 46684859841 exit 100).
+              # Retry only catalog acquisition, not an uncertain package effect;
+              # keep APT signature, digest, HTTPS CA and Error-Mode=any intact.
+              catalog_ready=0
+              for attempt in 1 2 3; do
+                if apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=45 -o Acquire::https::CaInfo=/run/rc012-ci-host-ca.crt -o APT::Update::Error-Mode=any update; then
+                  catalog_ready=1
+                  break
+                fi
+                if [ "$attempt" -lt 3 ]; then sleep 5; fi
+              done
+              test "$catalog_ready" = 1 || { echo RC012_CI_SIGNED_APT_CATALOG_UNAVAILABLE >&2; exit 100; }
+              DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install --yes --no-install-recommends python3-gi gir1.2-glib-2.0 gir1.2-gdkpixbuf-2.0
+              python3 -c "import gi; gi.require_version(\"GdkPixbuf\",\"2.0\"); from gi.repository import Gio, GLib, GdkPixbuf; print(\"LINUX_PORTAL_GI_QA_PREREQUISITE_PASS\")"
+              # Trust only the SHA-verified, read-only host snapshot. The
+              # private checkout token is never forwarded to Docker.
+              # The Git-equipped outer runner proved the exact bare ref and SHA.
+              # A minimal container may not have Git until the bootstrap installs it.
+              # Check the immutable read-only mount and URL with Bash builtins.
+              # The installer then fetches and verifies RC_EXPECTED_COMMIT itself.
+              test "$REMOTE_COMMANDER_REPO_URL" = file:///rc012-ci-source.git
+              test -r /rc012-ci-source.git/HEAD
+              test "$(< /rc012-ci-source.git/HEAD)" = "ref: refs/heads/rc012-ci-source"
+              # A file:// Git transport executes its own upload-pack process;
+              # the inline GIT_CONFIG_COUNT may not survive that subprocess.
+              # Trust ONLY this verified read-only SHA-pinned mount, using
+              # protected global Git config INSIDE the disposable container.
+              # This is not a host-wide or production safe.directory change.
+              test "$(id -u)" = 0
+              test ! -e /root/.gitconfig && test ! -L /root/.gitconfig
+              (
+                # Scope 077 to the protected Git config, not the public source/runtime
+                # used by unprivileged qualification after installation.
+                umask 077
+                echo "[safe]" > /root/.gitconfig
+                echo "    directory = /rc012-ci-source.git" >> /root/.gitconfig
+                chmod 600 /root/.gitconfig
+              )
+              test "$(stat -c '%a' /root/.gitconfig)" = 600
+              GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory \
+              GIT_CONFIG_VALUE_0=/rc012-ci-source.git \
+              bash /src/server-install-linux.sh \
+                --source-ref "$RC_SOURCE_REF" --expected-commit "$RC_EXPECTED_COMMIT" \
+                --install-dir /opt/chatgpt-remote-commander/app --no-start
               test "$(git -C /opt/chatgpt-remote-commander/app rev-parse HEAD)" = "$RC_EXPECTED_COMMIT"
               command -v python3 >/dev/null
               expected_version="$(sed -nE '"'"'s/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p'"'"' /src/package.json | head -n1)"

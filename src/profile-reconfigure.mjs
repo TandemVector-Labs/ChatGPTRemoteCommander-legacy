@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { buildProfileInstance, validateInstanceRecord } from './profile-instances.mjs';
+import { readPinnedConfigInputSync } from './pinned-file-read-sync.mjs';
+
+const readInput=file=>readPinnedConfigInputSync(file,'PROFILE_RECONFIGURE_INPUT_UNTRUSTED');
 
 function atomicWrite(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -26,12 +30,15 @@ export function reconfigureProfileInstance({
   const recordFile = path.join(stateDirectory, 'instance.json');
   if (!fs.existsSync(configFile) || !fs.existsSync(recordFile)) throw new Error('PROFILE_RECONFIGURE_INSTANCE_MISSING');
 
-  const oldConfigText = fs.readFileSync(configFile, 'utf8');
+  const beforeConfig = readInput(configFile);
+  const beforeRecord = readInput(recordFile);
+  const oldConfigText = beforeConfig.toString('utf8');
   const oldConfig = JSON.parse(oldConfigText);
-  const oldRecord = validateInstanceRecord(JSON.parse(fs.readFileSync(recordFile, 'utf8')));
+  const oldRecord = validateInstanceRecord(JSON.parse(beforeRecord.toString('utf8')));
+  if (oldRecord.configSha256 !== createHash('sha256').update(oldConfigText, 'utf8').digest('hex')) throw new Error('PROFILE_RECONFIGURE_STALE_CONFIG_HASH');
   if (oldRecord.profile !== profile || oldConfig.instance?.profile !== profile || oldConfig.instance?.isolated !== true) throw new Error('PROFILE_RECONFIGURE_IDENTITY_MISMATCH');
   if (Number(oldConfig.port) !== Number(oldRecord.mcpPort)) throw new Error('PROFILE_RECONFIGURE_PORT_MISMATCH');
-  const baseConfig = JSON.parse(fs.readFileSync(baseConfigPath, 'utf8'));
+  const baseConfig = JSON.parse(readInput(baseConfigPath).toString('utf8'));
   const roots = allowedRoots?.length ? allowedRoots : oldConfig.allowedRoots;
   const built = buildProfileInstance({
     baseConfig,
@@ -52,18 +59,22 @@ export function reconfigureProfileInstance({
   }
   if (built.config.runtimeState !== oldConfig.runtimeState) throw new Error('PROFILE_RECONFIGURE_RUNTIME_PATH_CHANGED');
 
-  const backupDir = path.join(stateDirectory, 'backups', 'reconfigure-' + stamp());
-  fs.mkdirSync(backupDir, { recursive: true });
-  fs.copyFileSync(configFile, path.join(backupDir, 'config.json'));
-  fs.copyFileSync(recordFile, path.join(backupDir, 'instance.json'));
-  const beforeConfig = fs.readFileSync(configFile);
-  const beforeRecord = fs.readFileSync(recordFile);
+  if(!readInput(configFile).equals(beforeConfig)||!readInput(recordFile).equals(beforeRecord))
+    throw Error('PROFILE_RECONFIGURE_STALE_CONFIG_HASH');
+  const backupRoot = path.join(stateDirectory, 'backups');
+  fs.mkdirSync(backupRoot, { recursive: true, mode: 0o700 });
+  // The timestamp + pid is diagnostic, not a unique filename. Reserve a
+  // fresh private directory atomically so same-millisecond reconfigurations
+  // cannot overwrite or collide with each other's exclusive snapshots.
+  const backupDir = fs.mkdtempSync(path.join(backupRoot, 'reconfigure-' + stamp() + '-'));
+  fs.writeFileSync(path.join(backupDir, 'config.json'),beforeConfig,{flag:'wx',mode:0o600});
+  fs.writeFileSync(path.join(backupDir, 'instance.json'),beforeRecord,{flag:'wx',mode:0o600});
   try {
     atomicWrite(configFile, built.json);
     atomicWrite(recordFile, JSON.stringify(nextRecord, null, 2) + '\n');
-    const checkRecord = validateInstanceRecord(JSON.parse(fs.readFileSync(recordFile, 'utf8')));
+    const checkRecord = validateInstanceRecord(JSON.parse(readInput(recordFile).toString('utf8')));
     if (checkRecord.configSha256 !== built.configSha256) throw new Error('PROFILE_RECONFIGURE_RECORD_HASH_MISMATCH');
-    const afterConfig = fs.readFileSync(configFile, 'utf8');
+    const afterConfig = readInput(configFile).toString('utf8');
     if (afterConfig !== built.json) throw new Error('PROFILE_RECONFIGURE_CONFIG_WRITE_MISMATCH');
     return {
       profile,

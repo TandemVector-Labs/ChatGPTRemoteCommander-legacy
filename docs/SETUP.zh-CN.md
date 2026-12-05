@@ -1,29 +1,8 @@
 # ChatGPT Remote Commander — 当前安装流程
 
-> 唯一权威流程是 [START_HERE.md](../START_HERE.md)。AI 助手应先读取该文件，不要混用旧版安装方法。
+首个公开版本的目标为 v0.12.0。当前源代码处于 NoPromote 状态，尚未获准发布。只有在独立验证来源并通过发布验收后，才可安装 Windows NSIS 或 Linux DEB 软件包。不要将密钥粘贴到聊天中；保留现有配置并验证真实的 system_status 调用。
 
-Standard Mode 是更安全的默认选择。Full/Power Mode 只应在可信计算机上使用，它会启用完整文件系统、Shell 和进程控制。
-
-**Windows Standard**
-
-```powershell
-& ([scriptblock]::Create((irm 'https://github.com/GOD13emad/ChatGPTRemoteCommander/releases/latest/download/install.ps1'))) -InstallPrerequisites -StartServer
-```
-
-**Windows Power**
-
-```powershell
-& ([scriptblock]::Create((irm 'https://github.com/GOD13emad/ChatGPTRemoteCommander/releases/latest/download/install.ps1'))) -InstallPrerequisites -PowerMode -StartServer
-```
-
-**Linux**
-
-```bash
-curl -fsSL --connect-timeout 15 --max-time 180 https://github.com/GOD13emad/ChatGPTRemoteCommander/releases/latest/download/install.sh | bash -s -- --install-prerequisites --start-server
-```
-
-随后创建 Secure MCP Tunnel 和 Runtime API Key。不要把 API Key 粘贴到聊天中，只在本地隐藏提示中输入。然后在 ChatGPT 中创建 Custom App：Connection = Tunnel、Authentication = None，并执行 Scan Tools。
-
-图标：[plugin-icon.png](../assets/plugin-icon.png)。Plugin 指南：[PLUGIN_SETUP.md](PLUGIN_SETUP.md)。
-
-只有 MCP health、Tunnel ready、Scan Tools 和真实的 `system_status` 调用全部成功后，才算 FINAL PASS。
+- [START_HERE.md](../START_HERE.md)
+- [Native installer contract](UNIVERSAL_INSTALLER_V012.md)
+- [Release admission v0.12.0](RELEASE_0.12.0.md)
+- [Plugin setup](PLUGIN_SETUP.md)

@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# XDG base roots must be absolute. Reject relative values before GNOME
+# or filesystem effects; empty values retain the owner-home defaults.
+for xdg_root in "${XDG_DATA_HOME:-}" "${XDG_CONFIG_HOME:-}" "${XDG_STATE_HOME:-}"; do
+  if [[ -n "$xdg_root" && "$xdg_root" != /* ]]; then
+    printf '%s\n' 'GNOME_GUI_XDG_ROOT_INVALID' >&2
+    exit 2
+  fi
+done
+unset xdg_root
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UUID='chatgpt-remote-commander-linux-safe-v2@god13emad'
 SAFE_FALLBACK_UUID='chatgpt-remote-commander-linux-safe@god13emad'

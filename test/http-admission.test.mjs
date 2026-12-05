@@ -11,14 +11,14 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 const wait = ms => new Promise(r=>setTimeout(r,ms));
 
-test('real candidate HTTP dispatcher blocks browser origins and keeps local JSON RPC', async () => {
-  const root=await fs.mkdtemp(path.join(os.tmpdir(),'rc-http-test-'));
+test('privileged candidate blocks anonymous/forged legacy JSON RPC and browser-origin attacks', async () => {
+  const root=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'rc-http-test-'));
   const listener=net.createServer();listener.listen(0,'127.0.0.1');await once(listener,'listening');
   const port=listener.address().port;await new Promise(r=>listener.close(r));
   let child;
   try {
     await fs.mkdir(path.join(root,'src'));
-    for(const f of ['server-v0.3.mjs','transport-guard.mjs','gui-tools-windows.mjs','gui-incident-store.mjs','gui-contract.mjs','gui-process.mjs','browser-tools.mjs','browser-contract.mjs','browser-process.mjs','browser-owned-processes.mjs','browser-lease-store.mjs','browser-companion-monitor.mjs','schema-validator.mjs','async-operations.mjs','retry-guard.mjs','agent-extensions.mjs','coucou-bridge.mjs','no-codex-policy.mjs','conversation-store.mjs','conversation-continuation.mjs']) await fs.copyFile(new URL('../src/'+f,import.meta.url),path.join(root,'src',f));
+    for(const f of ['server-v0.3.mjs','v012-private-mutation-identity.mjs','v2-routing-contract.mjs','runtime-version.mjs','file-write-guard.mjs','transport-guard.mjs','full-access-http-quarantine.mjs','full-access-status.mjs','effective-power-mode.mjs','capability-profile.mjs','privilege-client.mjs','windows-admin-token.mjs','gui-universal-policy.mjs','gui-native-session-provider.mjs','gui-windows-native-provider.mjs','gui-linux-input-capture-provider.mjs','gui-tools-windows.mjs','gui-linux-session-route.mjs','gui-owner-delegation.mjs','owner-workspace-delegation.mjs','workspace-target-tools.mjs','workspace-accessibility-tools.mjs','owner-workspace-proxy.mjs','workspace-tools.mjs','workspace-routing.mjs','workspace-target-journal.mjs','gui-target-only-policy.mjs','gui-incident-store.mjs','gui-contract.mjs','gui-process.mjs','browser-tools.mjs','browser-contract.mjs','browser-process.mjs','browser-owned-processes.mjs','browser-lease-store.mjs','browser-existing-session-route.mjs','browser-owner-window-inventory.mjs','browser-profile-inventory.mjs','browser-file-transfer-guard.mjs','browser-companion-monitor.mjs','browser-companion-windows-private.mjs','schema-validator.mjs','async-operations.mjs','retry-guard.mjs','agent-extensions.mjs','optional-event-hook.mjs','optional-event-hook-preload.mjs','optional-event-hook-loader.mjs','pinned-file-read-sync.mjs','no-codex-policy.mjs','pinned-power-file-read.mjs','conversation-store.mjs','conversation-continuation.mjs']) await fs.copyFile(new URL('../src/'+f,import.meta.url),path.join(root,'src',f));
     await fs.writeFile(path.join(root,'src','security-v0.3.mjs'),'export const canonicalizeRoots = async x=>x;');
     await fs.writeFile(path.join(root,'src','tools-v0.3.mjs'),'export const audit=async()=>{}; export const listDirectory=async()=>({stub:true}); export const readText=listDirectory; export const runProjectCommand=listDirectory; export const writeText=listDirectory; export const prepareProjectCommand=async()=>({file:process.execPath,args:[],cwd:process.cwd(),timeoutMs:1000,outputLimit:4096});');
     await fs.writeFile(path.join(root,'src','power-tools-v0.3.mjs'),'export const powerToolDefinitions=[]; export const executePowerTool=async()=>({stub:true}); export const prepareShellCommand=async()=>({file:process.execPath,args:[],cwd:process.cwd(),timeoutMs:1000,outputLimit:4096}); export const prepareDeferredPowerMutation=async()=>({kind:"power-tool",timeoutMs:86400000});');
@@ -27,7 +27,7 @@ test('real candidate HTTP dispatcher blocks browser origins and keeps local JSON
     await fs.writeFile(path.join(root,'src','delivery-store.mjs'),'import path from "node:path"; export const deliveryLocation=()=>({directory:path.join(path.dirname(process.env.REMOTE_COMMANDER_CONFIG),".delivery"),scope:"stub",forbiddenRoots:[]}); export class DeliveryStore { constructor(location){this.directory=location.directory;this.scope=location.scope;} health(){return {durable:true,schema:1,pending:0,deadLetter:0};} beacon(){return {pending:0,deadLetter:0,items:[],hostWakeAvailable:false,identityBoundary:"TRUSTED_PROFILE_NOT_AUTHENTICATED_CHAT"};} }');
     await fs.writeFile(path.join(root,'src','delivery-tools.mjs'),'export const createDeliveryTools=store=>({definitions:[],status:()=>store.health(),execute:async()=>({stub:true})});');
     await fs.writeFile(path.join(root,'src','mutation-idempotency.mjs'),'export class MutationIdempotencyStore { constructor(){} status(){return {enabled:true,durable:true,rawArgumentsStored:false,states:{}};} async execute(_request,effect){return effect();} }');
-    await fs.writeFile(path.join(root,'config.json'),JSON.stringify({host:'127.0.0.1',port,allowedRoots:[root],allowedPrograms:[],asyncOperations:{enabled:true,stateDir:path.join(root,'operations'),deliveryReconcileMs:60000,deliveryReconcileBatch:1},powerMode:{enabled:true,fullFilesystem:true,guiControl:{enabled:false}}}));
+    await fs.writeFile(path.join(root,'config.json'),JSON.stringify({host:'127.0.0.1',port,allowedRoots:[root],allowedPrograms:[],browserCompanionMonitor:{enabled:false},asyncOperations:{enabled:true,stateDir:path.join(root,'operations'),deliveryReconcileMs:60000,deliveryReconcileBatch:1},capabilityProfile:{id:'qa-http',tier:'FULL_POWER',explicitlyAuthorized:true,disabledCapabilities:[]},powerMode:{enabled:true,fullFilesystem:true,allowShell:true,allowProcessControl:true,blockedShellPatterns:[],guiControl:{enabled:true}}}));
     child=spawn(process.execPath,[path.join(root,'src','server-v0.3.mjs')],{env:{...process.env,REMOTE_COMMANDER_CONFIG:path.join(root,'config.json')},stdio:['ignore','pipe','pipe']});
     let stderr='';child.stderr.on('data',c=>stderr+=c);
     let alive=false;
@@ -35,31 +35,33 @@ test('real candidate HTTP dispatcher blocks browser origins and keeps local JSON
     assert.equal(alive,true,stderr);
     const body=JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'system_status',arguments:{}}});
     const send=headers=>fetch(`http://127.0.0.1:${port}/mcp`,{method:'POST',headers,body});
-    const good=await send({'Content-Type':'application/json'});
-    assert.equal(good.status,200);assert.equal(good.headers.get('cache-control'),'no-store');
-    const data=await good.json();assert.equal(data.result.structuredContent.name,'chatgpt-remote-commander');
-    assert.equal(data.result.structuredContent.guiControl.availability,'CHECK_gui_status');
-    assert.equal(data.result.structuredContent.allowedRootsEnforced,false);
-    assert.equal(data.result.structuredContent.effectiveAccess.filesystem,'full-filesystem');
-    assert.equal(data.result.structuredContent.effectiveAccess.legacyFiveToolCompatibility,true);
-
-    const listResponse=await fetch(`http://127.0.0.1:${port}/mcp`,{
-      method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({jsonrpc:'2.0',id:11,method:'tools/list',params:{}})
-    });
-    const listed=await listResponse.json();
-    const legacyListTool=listed.result.tools.find(tool=>tool.name==='list_directory');
-    const legacyRunTool=listed.result.tools.find(tool=>tool.name==='run_project_command');
-    assert.match(legacyListTool.description,/outside configured allowedRoots/);
-    assert.match(legacyRunTool.description,/outside configured allowedRoots/);
-
-    const initResponse=await fetch(`http://127.0.0.1:${port}/mcp`,{
-      method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({jsonrpc:'2.0',id:12,method:'initialize',params:{protocolVersion:'2025-06-18'}})
-    });
-    const initialized=await initResponse.json();
-    assert.match(initialized.result.instructions,/full-filesystem is enabled/);
-    assert.match(initialized.result.instructions,/not an active filesystem boundary/);
+    const health=await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+    assert.equal(health.privilegedLegacyHttpQuarantined,true);
+    assert.equal(health.access.configuredTier,'FULL_POWER');
+    assert.notEqual(health.access.effectiveTier,'FULL_ACCESS');
+    assert.equal(health.access.fullAccessActive,false);
+    assert.equal(health.protectedIngress.required,true);
+    assert.equal(health.protectedIngress.ready,false);
+    assert.equal(health.protectedIngress.code,'V2_G1_INGRESS_NOT_WIRED');
+    for(const request of [
+      {jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'system_status',arguments:{}}},
+      {jsonrpc:'2.0',id:2,method:'tools/list',params:{}},
+      {jsonrpc:'2.0',id:3,method:'initialize',params:{protocolVersion:'2025-06-18'}}
+    ]){
+      for(const header of [
+        {'Content-Type':'application/json'},
+        {'Content-Type':'application/json',authorization:'Bearer forged','x-chat-id':'forged'}
+      ]){
+        const denied=await send(header);
+        // The request body must match the candidate RPC method under test.
+        const reply=await fetch(`http://127.0.0.1:${port}/mcp`,{
+          method:'POST',headers:header,body:JSON.stringify(request)
+        });
+        assert.equal(reply.status,403);
+        assert.deepEqual(await reply.json(),{error:'trusted_transport_required'});
+        assert.equal(denied.status,403);
+      }
+    }
     const evil=await send({'Content-Type':'application/json',Origin:'https://untrusted.invalid'});assert.equal(evil.status,403);
     const form=await send({'Content-Type':'text/plain'});assert.equal(form.status,415);
     // Node fetch normalizes Host; use raw http.request and assert the sent header.
@@ -70,7 +72,78 @@ test('real candidate HTTP dispatcher blocks browser origins and keeps local JSON
     });
     assert.equal(badHost,403);
     const unknown=await fetch(`http://127.0.0.1:${port}/mcp`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:null}})});
-    assert.equal((await unknown.json()).error.code,-32602);
+    assert.equal(unknown.status,403);
+    assert.deepEqual(await unknown.json(),{error:'trusted_transport_required'});
+    // Linux service SIGTERM must close the actual entrypoint's owned protected
+    // runtime, even though this fixture intentionally has no owner authority.
+    if(process.platform==='linux'){
+      const firstExit=once(child,'exit');
+      child.kill('SIGTERM');
+      await firstExit;
+      child=null;
+      const socketPath=path.join(root,'owner.sock');
+      const marker=path.join(root,'protected-closed');
+      const bootstrap=path.join(root,'fixture-bootstrap.mjs');
+      await fs.writeFile(bootstrap,'export const createOwnerPrivatePairBootstrap=async()=>({security:{}});');
+      await fs.writeFile(path.join(root,'src','v012-private-core-runtime.mjs'),`
+        import net from 'node:net';
+        import {writeFile} from 'node:fs/promises';
+        export function createV012PrivateCoreRuntime(){
+          const socket=net.createServer();
+          return {status:{phase:'LISTENING'},
+            start:()=>new Promise((resolve,reject)=>{
+              socket.once('error',reject);socket.listen(${JSON.stringify(socketPath)},resolve);
+            }),
+            async close(){await new Promise((resolve,reject)=>socket.close(error=>error?reject(error):resolve()));
+              await writeFile(${JSON.stringify(marker)},'closed');}
+          };
+        }
+      `);
+      child=spawn(process.execPath,[path.join(root,'src','server-v0.3.mjs')],{
+        env:{...process.env,REMOTE_COMMANDER_CONFIG:path.join(root,'config.json'),REMOTE_COMMANDER_PRIVATE_BOOTSTRAP_MODULE:bootstrap},
+        stdio:['ignore','ignore','pipe']});
+      child.stderr.on('data',c=>stderr+=c);
+      let wired=false;
+      for(let i=0;i<400;i++){
+        try{const h=await (await fetch(`http://127.0.0.1:${port}/health`,{signal:AbortSignal.timeout(250)})).json();
+          if(h.protectedIngress?.wired===true){assert.equal(h.protectedIngress.ready,false);wired=true;break;}}
+        catch{}await wait(25);
+      }
+      assert.equal(wired,true,stderr);
+      assert.equal((await fs.lstat(socketPath)).isSocket(),true);
+      const exit=once(child,'exit');child.kill('SIGTERM');
+      const [code,signal]=await exit;
+      assert.equal(code,0,'protected runtime shutdown must complete before process exit');
+      assert.equal(signal,null);
+      assert.equal(await fs.readFile(marker,'utf8'),'closed');
+      await assert.rejects(fs.lstat(socketPath),{code:'ENOENT'});
+      child=null;
+      // Negative integration: protected socket starts, but the HTTP port is
+      // already in use. The process must exit nonzero and close the socket.
+      await fs.rm(marker);
+      const competingListener=net.createServer();
+      competingListener.listen(port,'127.0.0.1');
+      await once(competingListener,'listening');
+      try{
+        child=spawn(process.execPath,[path.join(root,'src','server-v0.3.mjs')],{
+          env:{...process.env,REMOTE_COMMANDER_CONFIG:path.join(root,'config.json'),
+            REMOTE_COMMANDER_PRIVATE_BOOTSTRAP_MODULE:bootstrap},
+          stdio:['ignore','ignore','pipe']});
+        let failed='';child.stderr.on('data',data=>failed+=data);
+        const ended=await Promise.race([
+          once(child,'exit'),wait(3500).then(()=>null)
+        ]);
+        assert.ok(ended,'HTTP bind failure must exit, not leave protected socket alive');
+        assert.equal(ended[0],1,'HTTP bind failure must produce failure exit');
+        assert.match(failed,/HTTP_LISTEN_FAILED/);
+        assert.equal(await fs.readFile(marker,'utf8'),'closed');
+        await assert.rejects(fs.lstat(socketPath),{code:'ENOENT'});
+        child=null;
+      }finally{
+        if(child){child.kill();await Promise.race([once(child,'close'),wait(1600)]);child=null;}
+        await new Promise(resolve=>competingListener.close(resolve));
+      }
+    }
   } finally {
     if(child){child.kill();await Promise.race([once(child,'close'),wait(2000)]);}
     await fs.rm(root,{recursive:true,force:true});

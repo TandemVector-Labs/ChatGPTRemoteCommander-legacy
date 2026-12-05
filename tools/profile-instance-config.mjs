@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildProfileInstance } from '../src/profile-instances.mjs';
+import { readPinnedConfigInputSync } from '../src/pinned-file-read-sync.mjs';
 
 function parse(argv){
  const out={roots:[],powerMode:false,guiControl:false};
@@ -29,7 +30,7 @@ function writeAtomic(file,text){
  fs.renameSync(tmp,file);
 }
 const args=parse(process.argv.slice(2));
-const base=JSON.parse(fs.readFileSync(args.baseConfigPath,'utf8'));
+const base=JSON.parse(readPinnedConfigInputSync(args.baseConfigPath,'PROFILE_INSTANCE_BASE_CONFIG_UNTRUSTED').toString('utf8'));
 const built=buildProfileInstance({baseConfig:base,profile:args.profile,port:args.port,stateDirectory:args.stateDirectory,
   allowedRoots:args.roots.length?args.roots:undefined,powerMode:args.powerMode,guiControl:args.guiControl});
 writeAtomic(args.outConfig,built.json);

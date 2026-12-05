@@ -12,13 +12,14 @@ const sha=(buffer)=>crypto.createHash('sha256').update(buffer).digest('hex');
 const shaFile=(file)=>sha(fs.readFileSync(file));
 const validSHA=(s)=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
 const getArgs=(args)=>{
- const out={};
+ const out=new Map();
  for(let i=0;i<args.length;i+=2){
-  if(!/^--[a-z][a-z-]*$/.test(args[i])||!args[i+1]||out[args[i].slice(2)]!==undefined)fail('INVALID_FLAGS');
-  out[args[i].slice(2)]=args[i+1];
+  if(!/^--[a-z][a-z-]*$/.test(args[i])||!args[i+1]||out.has(args[i].slice(2)))fail('INVALID_FLAGS');
+  out.set(args[i].slice(2),args[i+1]);
  }
- return out;
+ return Object.fromEntries(out);
 };
+
 function requireAbsolute(p){
  if(typeof p!=='string'||!path.isAbsolute(p)||p.includes('\0'))fail('ABSOLUTE_PATH_REQUIRED');
  return path.resolve(p);
@@ -57,21 +58,41 @@ function fileTree(folder){
  descend(folder);
  return found.sort((a,b)=>a.path.localeCompare(b.path));
 }
+function readJournal(file){
+ const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0)
+  |(fs.constants.O_NONBLOCK??0));
+ try{
+  const stat=fs.fstatSync(fd,{bigint:true});
+  if(!stat.isFile()||stat.nlink!==1n)fail('UNTRUSTED_FILE');
+  if(stat.size>524288n)fail('JOURNAL_TOO_LARGE');
+  const bytes=Buffer.alloc(Number(stat.size));
+  for(let offset=0;offset<bytes.length;){
+   const count=fs.readSync(fd,bytes,offset,bytes.length-offset,offset);
+   if(count===0)fail('JOURNAL_CHANGED');
+   offset+=count;
+  }
+  const same=other=>other.isFile()&&other.dev===stat.dev&&other.ino===stat.ino
+   &&other.nlink===stat.nlink&&other.size===stat.size&&other.mtimeNs===stat.mtimeNs
+   &&other.ctimeNs===stat.ctimeNs;
+  if(!same(fs.fstatSync(fd,{bigint:true}))||!same(fs.lstatSync(file,{bigint:true})))
+   fail('JOURNAL_CHANGED');
+  const row=JSON.parse(bytes.toString('utf8'));
+  if(!['PUBLISHED','CANCELLED'].includes(row.status))fail('JOBS_NOT_TERMINAL');
+  return {sha256:sha(bytes),status:row.status};
+ }finally{fs.closeSync(fd);}
+}
 function inspect(root){
  safeDir(root);
  const backend=path.join(root,'durable-send.mjs'),node=path.join(root,'node.json');
  safeRegular(backend);safeRegular(node);
  const info=JSON.parse(fs.readFileSync(node,'utf8'));
- if(!['PC','Linux','EmadServer','Amirreza'].includes(info.alias))fail('NODE_ALIAS_INVALID');
+ if(!['PC','Linux','MMZ','EmadServer','Amirreza'].includes(info.alias))fail('NODE_ALIAS_INVALID');
  const jobs=fileTree(path.join(root,'jobs')),staging=fileTree(path.join(root,'staging'));
  if(staging.length)fail('ACTIVE_STAGING_FILES');
  const digests=[];
  for(const item of jobs){
   if(!item.path.endsWith('.json'))fail('ACTIVE_OR_UNKNOWN_JOURNAL_FILE');
-  if(fs.statSync(item.full).size>512*1024)fail('JOURNAL_TOO_LARGE');
-  const j=JSON.parse(fs.readFileSync(item.full,'utf8'));
-  if(!['PUBLISHED','CANCELLED'].includes(j.status))fail('JOBS_NOT_TERMINAL');
-  digests.push({path:item.path,sha256:shaFile(item.full),status:j.status});
+  digests.push({path:item.path,...readJournal(item.full)});
  }
  const lock=path.join(root,'.rc-backend-updater.lock');
  if(fs.existsSync(lock))fail('UPDATE_LOCK_PRESENT');
@@ -114,7 +135,7 @@ function update(root,body){
  let fd;
  try{fd=fs.openSync(lock,'wx',0o600);}catch(e){if(e.code==='EEXIST')fail('UPDATE_LOCK_BUSY');throw e;}
  const own=fs.fstatSync(fd);
- try{fs.writeFileSync(fd,JSON.stringify({schema:'rc-updater-lock-v1',pid:process.pid,at:new Date().toISOString()}));fs.fsyncSync(fd);return body();}
+ try{fs.writeFileSync(fd,JSON.stringify({schema:'rc-updater-lock-v1',pid:process.pid,at:new Date().toISOString()}));fs.fsyncSync(fd);return body(fd);}
  finally{
   try{const s=fs.lstatSync(lock);if(s.dev===own.dev&&s.ino===own.ino&&!s.isSymbolicLink())fs.unlinkSync(lock);}catch(e){if(e.code!=='ENOENT')throw e;}
   fs.closeSync(fd);
@@ -169,8 +190,8 @@ function main(){
   if(shaFile(candidate)!==plan.newSha)fail('CANDIDATE_CHANGED');
   caps(candidate,root);
   if(fs.existsSync(plan.backup))fail('BACKUP_ALREADY_EXISTS');
-  update(root,()=>{
-    const refreshed=inspectAfterLock(root);
+  update(root,fd=>{
+    const refreshed=inspectAfterLock(root,fd);
     validateMatch(refreshed,plan,plan.oldSha);
     const oldBytes=fs.readFileSync(backend),newBytes=fs.readFileSync(candidate);
     saveBytesExclusive(plan.backup,oldBytes);
@@ -178,7 +199,7 @@ function main(){
     replace(root,backend,newBytes);
     if(shaFile(backend)!==plan.newSha)fail('ACTIVATED_SHA_MISMATCH');
     caps(backend,root);
-    const final=inspectAfterLock(root);
+    const final=inspectAfterLock(root,fd);
     validateMatch(final,plan,plan.newSha);
   });
   put(output,{status:'APPLIED_IN_OWNER_PILOT_ONLY',planSHA:a.sha,oldSha:plan.oldSha,newSha:plan.newSha,
@@ -189,11 +210,11 @@ function main(){
   validateMatch(state,plan,plan.newSha);
   safeRegular(plan.backup);
   if(shaFile(plan.backup)!==plan.oldSha)fail('ROLLBACK_BACKUP_DRIFT');
-  update(root,()=>{
-    const before=inspectAfterLock(root);
+  update(root,fd=>{
+    const before=inspectAfterLock(root,fd);
     validateMatch(before,plan,plan.newSha);
     replace(root,backend,fs.readFileSync(plan.backup));
-    const after=inspectAfterLock(root);
+    const after=inspectAfterLock(root,fd);
     validateMatch(after,plan,plan.oldSha);
   });
   put(output,{status:'ROLLBACK_VERIFIED',planSHA:a.sha,oldSha:plan.oldSha,newSha:plan.newSha,
@@ -202,14 +223,15 @@ function main(){
  }
 }
 // The upgrade lock is ours here; otherwise the ordinary inspect() would reject it.
-function inspectAfterLock(root){
+function inspectAfterLock(root,fd){
  const lock=path.join(root,'.rc-backend-updater.lock');
- if(!fs.existsSync(lock))fail('UPDATER_LOCK_LOST');
- const contents=fs.readFileSync(lock,'utf8');
- let o;try{o=JSON.parse(contents);}catch{fail('UPDATER_LOCK_INVALID');}
- if(o.pid!==process.pid)fail('UPDATER_LOCK_FOREIGN');
- const fd=fs.openSync(lock,'r');
- try{const s=fs.fstatSync(fd);if(!s.isFile()||s.nlink!==1)fail('LOCK_NOT_REGULAR');}finally{fs.closeSync(fd);}
+ const opened=fs.fstatSync(fd,{bigint:true});
+ let current;
+ try{current=fs.lstatSync(lock,{bigint:true});}
+ catch(e){if(e?.code==='ENOENT')fail('UPDATER_LOCK_LOST');throw e;}
+ if(!opened.isFile()||opened.nlink!==1n||!current.isFile()||current.nlink!==1n
+   ||opened.dev!==current.dev||opened.ino!==current.ino)
+  fail('UPDATER_LOCK_FOREIGN');
  // inspect other inputs without temporarily removing or mutating our lock.
  const backend=path.join(root,'durable-send.mjs'),node=path.join(root,'node.json');
  safeRegular(backend);safeRegular(node);
@@ -219,9 +241,7 @@ function inspectAfterLock(root){
  const digests=[];
  for(const f of jobs){
   if(!f.path.endsWith('.json'))fail('ACTIVE_OR_UNKNOWN_JOURNAL_FILE');
-  const j=JSON.parse(fs.readFileSync(f.full,'utf8'));
-  if(!['PUBLISHED','CANCELLED'].includes(j.status))fail('JOBS_NOT_TERMINAL');
-  digests.push({path:f.path,sha256:shaFile(f.full),status:j.status});
+  digests.push({path:f.path,...readJournal(f.full)});
  }
  return {installedSha:shaFile(backend),nodeSha:shaFile(node),alias,
          journalSha:sha(Buffer.from(JSON.stringify(digests))),jobs:jobs.length};

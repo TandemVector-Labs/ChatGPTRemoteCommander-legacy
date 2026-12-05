@@ -1,11 +1,14 @@
 #ifndef MyVersion
-  #define MyVersion "0.10.18-dev"
+  #error V108_EXPLICIT_PACKAGE_VERSION_REQUIRED
 #endif
 #ifndef MyCommit
-  #define MyCommit "0000000000000000000000000000000000000000"
+  #error V108_EXACT_SOURCE_COMMIT_REQUIRED
 #endif
 #ifndef MySourceRef
-  #define MySourceRef "v0.10.18"
+  #error V108_EXPLICIT_SOURCE_REF_REQUIRED
+#endif
+#ifndef WindowsJobRunner
+  #error V102_PINNED_WINDOWS_JOB_RUNNER_REQUIRED
 #endif
 #ifndef DesktopPayload
   #define DesktopPayload "..\dist\desktop\remote-commander-windows-x64"
@@ -16,7 +19,10 @@ AppId={{7AB894C6-897D-43B7-B83A-24E1A8DF66A2}
 AppName=Remote Commander
 AppVersion={#MyVersion}
 AppVerName=Remote Commander {#MyVersion}
-AppPublisher=Remote Commander
+AppPublisher=TandemVector Labs
+AppPublisherURL=https://github.com/Usefull-Skills
+AppSupportURL=https://github.com/GOD13emad/ChatGPTRemoteCommander/issues
+; AppPublisher is installer metadata, not an Authenticode-trusted publisher identity.
 DefaultDirName={localappdata}\Programs\Remote Commander
 DefaultGroupName=Remote Commander
 DisableProgramGroupPage=yes
@@ -44,7 +50,11 @@ Name: "custom"; Description: "Custom"; Flags: iscustom
 [Components]
 Name: "core"; Description: "Remote Commander Core and profile management"; Types: core complete custom; Flags: fixed
 Name: "controlmonitor"; Description: "Control && Monitoring panel"; Types: complete
+Name: "workplugin"; Description: "ChatGPT Work Plugin setup (requires registered App ID after install)"; Types: complete
 #ifdef BrowserSetup
+  #ifndef BrowserSetupSHA256
+    #error BROWSER_SETUP_EXACT_DIGEST_REQUIRED
+  #endif
   #define BrowserSetupName ExtractFileName(BrowserSetup)
 Name: "browser"; Description: "Remote Commander Browser"; Types: complete
 #endif
@@ -53,15 +63,25 @@ Name: "browser"; Description: "Remote Commander Browser"; Types: complete
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
-Source: "{#DesktopPayload}\RemoteCommander.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion
-Source: "{#DesktopPayload}\profile-manager-windows.ps1"; DestDir: "{app}"; Components: core; Flags: ignoreversion
-Source: "{#DesktopPayload}\profile-enrollment-windows.ps1"; DestDir: "{app}"; Components: core; Flags: ignoreversion
-Source: "{#DesktopPayload}\operations-monitor-windows.ps1"; DestDir: "{app}"; Components: controlmonitor; Flags: ignoreversion
-Source: "{#DesktopPayload}\admin-runtime-windows.ps1"; DestDir: "{app}"; Components: controlmonitor; Flags: ignoreversion
-Source: "..\server-install-windows.ps1"; Flags: dontcopy noencryption
-Source: "..\install.ps1"; Flags: dontcopy noencryption
+#ifdef CoreSourceBundle
+  #error CORE_FULL_HISTORY_BUNDLE_FORBIDDEN
+#endif
+#ifdef CoreSourceSnapshot
+  #define CoreSnapshotName ExtractFileName(CoreSourceSnapshot)
+Source: "{#CoreSourceSnapshot}"; DestName: "{#CoreSnapshotName}"; Flags: dontcopy noencryption notimestamp
+Source: "..\tools\offline-shallow-source.ps1"; DestName: "offline-shallow-source.ps1"; Flags: dontcopy noencryption notimestamp
+#endif
+Source: "{#DesktopPayload}\RemoteCommander.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion notimestamp
+Source: "{#DesktopPayload}\profile-manager-windows.ps1"; DestDir: "{app}"; Components: core; Flags: ignoreversion notimestamp
+Source: "{#DesktopPayload}\profile-enrollment-windows.ps1"; DestDir: "{app}"; Components: core; Flags: ignoreversion notimestamp
+Source: "{#DesktopPayload}\profile-display-names.ps1"; DestDir: "{app}"; Components: core; Flags: ignoreversion notimestamp
+Source: "{#DesktopPayload}\operations-monitor-windows.ps1"; DestDir: "{app}"; Components: controlmonitor; Flags: ignoreversion notimestamp
+Source: "{#DesktopPayload}\admin-runtime-windows.ps1"; DestDir: "{app}"; Components: controlmonitor; Flags: ignoreversion notimestamp
+Source: "..\server-install-windows.ps1"; Flags: dontcopy noencryption notimestamp
+Source: "..\install.ps1"; Flags: dontcopy noencryption notimestamp
+Source: "{#WindowsJobRunner}"; DestName: "CommanderWindowsJobRunner.exe"; Flags: dontcopy noencryption notimestamp
 #ifdef BrowserSetup
-Source: "{#BrowserSetup}"; DestName: "{#BrowserSetupName}"; Flags: dontcopy noencryption
+Source: "{#BrowserSetup}"; DestName: "{#BrowserSetupName}"; Flags: dontcopy noencryption notimestamp
 #endif
 
 [Icons]
@@ -75,7 +95,7 @@ Type: files; Name: "{group}\Remote Commander Admin Runtime.lnk"
 
 [Run]
 #ifdef BrowserSetup
-Filename: "{tmp}\{#BrowserSetupName}"; Parameters: "/VERYSILENT /NORESTART"; Components: browser; StatusMsg: "Installing Remote Commander Browser..."; Flags: waituntilterminated
+Filename: "{tmp}\{#BrowserSetupName}"; Parameters: "/VERYSILENT /NORESTART"; Components: browser; StatusMsg: "Installing Remote Commander Browser..."; Flags: waituntilterminated; Check: ShouldInstallBundledBrowser
 #endif
 Filename: "{app}\RemoteCommander.exe"; Description: "Open Remote Commander"; Flags: nowait postinstall skipifsilent
 
@@ -84,6 +104,30 @@ var
   ProfilePage: TInputQueryWizardPage;
   PwshPath: String;
 
+#ifdef BrowserSetup
+function ShouldInstallBundledBrowser(): Boolean;
+var
+  InstalledVersion, BrowserPath, ActualSha: String;
+begin
+  { Never silently replace any existing owner Browser with the bundled version. }
+  Result := not RegQueryStringValue(HKCU,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\RemoteCommanderBrowser',
+    'DisplayVersion', InstalledVersion) and
+    not FileExists(ExpandConstant('{localappdata}\Programs\Remote Commander Browser\current\product-install.json'));
+  if not Result then Exit;
+
+  // [Files] dontcopy does not populate the temporary directory.
+  // Extract this exact embedded artifact before execution, then verify its bytes.
+  BrowserPath := ExpandConstant('{tmp}\{#BrowserSetupName}');
+  if not FileExists(BrowserPath) then
+    ExtractTemporaryFile('{#BrowserSetupName}');
+  if not FileExists(BrowserPath) then
+    RaiseException('BROWSER_PAYLOAD_EXTRACTION_MISSING');
+  ActualSha := GetSHA256OfFile(BrowserPath);
+  if CompareText(ActualSha, '{#BrowserSetupSHA256}') <> 0 then
+    RaiseException('BROWSER_PAYLOAD_EXTRACTED_SHA256_MISMATCH');
+end;
+#endif
 function JsonBool(Value: Boolean): String;
 begin
   if Value then Result := 'true'
@@ -213,29 +257,68 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  PrereqScript, CoreScript, Params: String;
+  PrereqScript, CoreScript, Params, ExistingCoreGit, CoreBundle, WindowsJobRunnerPath: String;
+  ExistingCore: Boolean;
   ResultCode: Integer;
 begin
   Result := '';
   try
+    // Existing per-user Git installation is an access-policy authority.
+    // An ordinary Desktop/Control Center upgrade must not silently switch
+    // a previously owner-authorized FULL_POWER profile to Standard.
+    ExistingCoreGit := ExpandConstant('{localappdata}\ChatGPTRemoteCommander\app\.git');
+    ExistingCore := DirExists(ExistingCoreGit) or FileExists(ExistingCoreGit);
+#ifdef BrowserSetup
+    { Fail a corrupt embedded Browser payload before any Core/prerequisite effect. }
+    if WizardIsComponentSelected('browser') and ShouldInstallBundledBrowser() then
+      Log('BROWSER_PAYLOAD_PRECHECK_PASS');
+#endif
     EnsurePowerShell7;
 
+    ExtractTemporaryFile('CommanderWindowsJobRunner.exe');
+    WindowsJobRunnerPath := ExpandConstant('{tmp}\CommanderWindowsJobRunner.exe');
     ExtractTemporaryFile('server-install-windows.ps1');
     PrereqScript := ExpandConstant('{tmp}\server-install-windows.ps1');
     Params :=
       '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + PrereqScript + '"' +
       ' -SourceRef "{#MySourceRef}" -ExpectedCommit "{#MyCommit}" -PrerequisitesOnly';
-    WizardForm.StatusLabel.Caption := 'Verifying machine prerequisites...';
-    if not ShellExec('runas', PwshPath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-      RaiseException('Could not elevate prerequisite installation.');
-    if ResultCode <> 0 then
-      RaiseException('Remote Commander prerequisite installer failed with exit code ' + IntToStr(ResultCode) + '.');
+    // Previously verified machine prerequisites need no new UAC. A fresh
+    // installation or a missing protected receipt still takes the native UAC path.
+    WizardForm.StatusLabel.Caption := 'Checking existing machine prerequisites...';
+    Params :=
+      '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + PrereqScript + '"' +
+      ' -SourceRef "{#MySourceRef}" -ExpectedCommit "{#MyCommit}" -PrerequisitesProbe';
+    if not Exec(PwshPath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      RaiseException('Could not inspect existing prerequisites.');
+    if ResultCode = 42 then
+    begin
+      Params :=
+        '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + PrereqScript + '"' +
+        ' -SourceRef "{#MySourceRef}" -ExpectedCommit "{#MyCommit}" -PrerequisitesOnly';
+      WizardForm.StatusLabel.Caption := 'Installing missing machine prerequisites with Windows approval...';
+      if not ShellExec('runas', PwshPath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+        RaiseException('Could not elevate prerequisite installation.');
+      if ResultCode <> 0 then
+        RaiseException('Remote Commander prerequisite installer failed with exit code ' + IntToStr(ResultCode) + '.');
+    end
+    else if ResultCode <> 0 then
+      RaiseException('Remote Commander prerequisite inspection failed with exit code ' + IntToStr(ResultCode) + '.');
 
+#ifdef CoreSourceSnapshot
+    ExtractTemporaryFile('{#CoreSnapshotName}');
+    ExtractTemporaryFile('offline-shallow-source.ps1');
+    CoreBundle := ExpandConstant('{tmp}\{#CoreSnapshotName}');
+#endif
     ExtractTemporaryFile('install.ps1');
     CoreScript := ExpandConstant('{tmp}\install.ps1');
     Params :=
       '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + CoreScript + '"' +
-      ' -StartServer -StandardMode -SourceRef "{#MySourceRef}" -ExpectedCommit "{#MyCommit}"';
+      ' -StartServer -SourceRef "{#MySourceRef}" -ExpectedCommit "{#MyCommit}"' +
+      ' -WindowsJobRunnerPath "' + WindowsJobRunnerPath + '"';
+#ifdef CoreSourceSnapshot
+    Params := Params + ' -SourceSnapshot "' + CoreBundle + '" -SourceSnapshotSha256 "{#CoreSourceSnapshotSHA256}"';
+#endif
+    if not ExistingCore then Params := Params + ' -StandardMode';
     WizardForm.StatusLabel.Caption := 'Installing and verifying Remote Commander core for this user...';
     if not Exec(PwshPath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
       RaiseException('Could not start Remote Commander core installer.');
@@ -248,7 +331,7 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  QueueDir, QueuePath, Normalized, Mode, Manifest: String;
+  QueueDir, QueuePath, Normalized, Mode, Manifest, PluginStatus: String;
 begin
   if CurStep <> ssPostInstall then Exit;
 
@@ -262,6 +345,8 @@ begin
 
   if WizardIsComponentSelected('controlmonitor') then Mode := 'ControlMonitoring'
   else Mode := 'Core';
+  if WizardIsComponentSelected('workplugin') then PluginStatus := 'PENDING_APP_ID'
+  else PluginStatus := 'NOT_REQUESTED';
 
   Manifest :=
     '{' + #13#10 +
@@ -269,7 +354,9 @@ begin
     '  "product": "Remote Commander",' + #13#10 +
     '  "version": "{#MyVersion}",' + #13#10 +
     '  "mode": "' + Mode + '",' + #13#10 +
-    '  "controlMonitoring": ' + JsonBool(WizardIsComponentSelected('controlmonitor')) + ',' + #13#10 +
+    '  "controlMonitoring": ' + JsonBool(WizardIsComponentSelected('controlmonitor')) + ',' + #13#10
+    '  "workPluginSelected": ' + JsonBool(WizardIsComponentSelected('workplugin')) + ',' + #13#10
+    '  "workPluginStatus": "' + PluginStatus + '",' + #13#10 +
 #ifdef BrowserSetup
     '  "browserSelected": ' + JsonBool(WizardIsComponentSelected('browser')) + ',' + #13#10 +
 #else

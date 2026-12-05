@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { createWorkflowTools } from '../src/workflow-tools.mjs';
+import { createWorkflowTools,WORKFLOW_TOOL_DEFINITIONS,PROJECT_ENGINE_TOOL_DEFINITIONS } from '../src/workflow-tools.mjs';
 import { WorkflowStore } from '../src/workflow-store.mjs';
 import { validateJsonSchema } from '../src/schema-validator.mjs';
 import { readText, writeText } from '../src/tools-v0.3.mjs';
@@ -30,7 +30,7 @@ const deferred = () => { let resolve; const promise = new Promise(yes => { resol
 function defaultPlanner(context) {
   if (context.currentStep.id === 'needed') return call('read_text', { path: 'source.txt' });
   const source = context.observations.find(item => item.stepId === 'needed');
-  return source ? call('write_text', { path: 'result.txt', content: source.result.text }) : extend();
+  return source ? call('write_text', { path: 'result.txt', content: source.result.preview }) : extend();
 }
 function fixture({ root, planner = defaultPlanner, runner = {} } = {}) {
   root ??= fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rc-adaptive-')));
@@ -80,7 +80,11 @@ async function crashAfterExtension(root, mode = '--crash-extension', t) {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const started = performance.now();
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), mode, root], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true });
+    // The test-created private fixture is the child's working directory.
+    // Do not hand its filesystem root over as a mutable CLI argument.
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), mode], {
+      cwd:root, stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true
+    });
     let stderr = '', phase = 'starting', readyAfterMs = null, terminationReason = null;
     child.stderr.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-32768); });
     child.on('message', message => {
@@ -118,18 +122,38 @@ async function prepareCommittedCrash(f, t) {
   return pending;
 }
 
-if (['--crash-extension', '--crash-before-extension', '--crash-extension-extra'].includes(process.argv[2])) {
+// Child crash injection is a fixed QA event table, not a caller-directed
+// bypass of WorkflowStore admission or the private native cwd boundary.
+const CRASH_FIXTURES=Object.freeze({
+  '--crash-extension':'after-commit',
+  '--crash-before-extension':'before-commit',
+  '--crash-extension-extra':'extra-journal-edit'
+});
+const crashFixtureMode=Object.hasOwn(CRASH_FIXTURES,process.argv[2])
+  && process.argv.length===3?CRASH_FIXTURES[process.argv[2]]:null;
+if (crashFixtureMode!==null) {
   const original = WorkflowStore.prototype.extendPlan;
   WorkflowStore.prototype.extendPlan = async function (...args) {
-    if (process.argv[2] === '--crash-before-extension') process.exit(73);
+    if (crashFixtureMode === 'before-commit') process.exit(73);
     const committed = await original.apply(this, args);
-    if (process.argv[2] === '--crash-extension-extra') {
+    if (crashFixtureMode === 'extra-journal-edit') {
       // A second, valid journal edit was not the engine's reserved mutation.
       await original.call(this, { ...args[0], expectedRevision: committed.state.revision, operationId: randomUUID(), steps: [{ id: 'unrelated', title: 'A separately inserted prerequisite' }], reason: 'Independent topology change' });
     }
     process.exit(73); // Exact durable-store commit / engine acknowledgement boundary.
   };
-  const f = crashFixture({ root: process.argv[3], planner: async () => extend() });
+  // A subprocess may operate only inside the exact real private fixture
+  // created by mkdtemp in the OS temp directory, never in an argv path.
+  const childRoot = fs.realpathSync.native(process.cwd());
+  const tempRoot = fs.realpathSync.native(os.tmpdir());
+  const childRootStat = fs.lstatSync(childRoot);
+  if (path.dirname(childRoot) !== tempRoot
+    || !/^rc-adaptive-[A-Za-z0-9]{6}$/.test(path.basename(childRoot))
+    || !childRootStat.isDirectory() || childRootStat.isSymbolicLink()
+    || (process.platform !== 'win32' && (childRootStat.uid !== process.getuid()
+       || (childRootStat.mode & 0o077) !== 0)))
+    throw new Error('PROJECT_ADAPTIVE_PRIVATE_FIXTURE_REQUIRED');
+  const f = crashFixture({ root: childRoot, planner: async () => extend() });
   // Acknowledged readiness distinguishes slow process/import/store startup from
   // a stalled crash boundary, without moving the actual exit-after-commit point.
   if (process.send) await new Promise((resolve, reject) => process.send({ phase: 'ready' }, error => error ? reject(error) : resolve()));
@@ -137,15 +161,64 @@ if (['--crash-extension', '--crash-before-extension', '--crash-extension-extra']
   await f.close();
   process.exit(74);
 } else {
+  // Reserve team planning still tests exactly the same invariants. The
+  // fixture checks durable SQLite transactions, not a response-latency SLA;
+  // hosted Windows can spend >6s on file startup under shared runner load.
+  // Hosted Windows SQLite synchronous durable flush has taken 25-80s even
+  // when isolated in a cold Node test process. Retain every reservation,
+  // worker, and coordinator assertion with a bounded 120s fixture deadline
+  // (the existing project-run duration), never a production action timeout.
+  const team = { workers: [{ id: 'reader', role: 'Inspect the evidence' }, { id: 'reviewer', role: 'Review acceptance and safety' }], maxParallel: 2 };
+
+  test('team reserves all calls before workers and executes only the coordinator proposal', { timeout: 120000 }, async () => {
+    const entered = deferred(), release = deferred();
+    let active = 0, maximum = 0, advice;
+    const reservations = [];
+    const f = fixture({ runner: { team }, planner: async context => {
+      if (context.collaboration.phase === 'worker') {
+        reservations.push(f.persisted().plannerCalls);
+        active++; maximum = Math.max(maximum, active);
+        await new Promise(resolve => setTimeout(resolve, 20));
+        active--;
+        return call('write_text', { path: `${context.collaboration.id}.txt`, content: 'Worker advice must not execute' });
+      }
+      advice = context.collaboration;
+      entered.resolve(); await release.promise;
+      return call('write_text', { path: 'result.txt', content: 'verified output' });
+    } });
+    let pending;
+    try {
+      await f.create(); await f.start({ maxPlannerCalls: 3 });
+      pending = f.tick(); await entered.promise;
+      assert.equal(f.plans, 3);
+      assert.deepEqual(reservations, [3, 3]);
+      assert.equal((await f.status()).plannerCalls, 3);
+      assert.equal(f.effects, 0);
+      assert.equal(fs.existsSync(path.join(f.root, 'result.txt')), false);
+      assert.equal(maximum, 2);
+      assert.equal(advice.adviceTrust, 'untrusted');
+      assert.equal(advice.workerProposals.length, 2);
+      release.resolve();
+      assert.equal((await pending).status, 'QUEUED', f.dispatchErrors.join('\n'));
+      assert.equal(f.effects, 1);
+      assert.equal(fs.existsSync(path.join(f.root, 'reader.txt')), false);
+      assert.equal(fs.existsSync(path.join(f.root, 'reviewer.txt')), false);
+      const final = await f.tick();
+      assert.equal(final.status, 'COMPLETED', JSON.stringify({ code: final.lastCode, verification: final.verification }));
+      assert.equal(final.plannerCalls, 3);
+      assert.equal(f.plans, 3);
+    } finally { release.resolve(); await pending; await f.dispose(); }
+  });
+
   test('inspect, extend, read prerequisite, execute and verify preserves immutable acceptance', async () => {
     const f = fixture({ planner: async context => {
       if (context.currentStep.id === 'inspect') return call('read_text', { path: 'requirements.txt' });
       if (context.currentStep.id === 'detail') {
         const requirement = context.observations.find(item => item.stepId === 'inspect');
-        return call('read_text', { path: requirement.result.text });
+        return call('read_text', { path: requirement.result.preview });
       }
       const detail = context.observations.find(item => item.stepId === 'detail');
-      return detail ? call('write_text', { path: 'result.txt', content: detail.result.text })
+      return detail ? call('write_text', { path: 'result.txt', content: detail.result.preview })
         : extend([{ id: 'detail', title: 'Read the source selected by inspected requirements' }]);
     } });
     try {
@@ -176,7 +249,9 @@ if (['--crash-extension', '--crash-before-extension', '--crash-extension-extra']
       assert.equal(fs.readFileSync(path.join(f.root, 'result.txt'), 'utf8'), 'verified output');
       assert.equal((await f.state()).finalization.acceptanceResults[0], true);
       assert.equal((await f.api.execute('workflow_operations', { id: 'project' })).operations.length, 3);
-      assert.equal(f.api.definitions.length, 22);
+      assert.equal(f.api.definitions.length, WORKFLOW_TOOL_DEFINITIONS.length+PROJECT_ENGINE_TOOL_DEFINITIONS.length);
+      for(const name of ['workflow_roadmap','workflow_plan_insert','workflow_plan_edit','workflow_plan_prioritize'])
+        assert.equal(f.api.definitions.some(tool=>tool.name===name),true,name);
       assert.equal(f.api.definitions.some(tool => tool.name === 'workflow_needs_chat'), true);
       assert.equal(f.api.definitions.some(tool => tool.name === 'workflow_plan_extend'), false);
     } finally { await f.dispose(); }
@@ -380,48 +455,6 @@ if (['--crash-extension', '--crash-before-extension', '--crash-extension-extra']
       assert.equal(f.effects, 0);
       assert.deepEqual(f.persisted().checks, checks);
     } finally { await f.dispose(); }
-  });
-
-  const team = { workers: [{ id: 'reader', role: 'Inspect the evidence' }, { id: 'reviewer', role: 'Review acceptance and safety' }], maxParallel: 2 };
-
-  test('team reserves all calls before workers and executes only the coordinator proposal', { timeout: 6000 }, async () => {
-    const entered = deferred(), release = deferred();
-    let active = 0, maximum = 0, advice;
-    const reservations = [];
-    const f = fixture({ runner: { team }, planner: async context => {
-      if (context.collaboration.phase === 'worker') {
-        reservations.push(f.persisted().plannerCalls);
-        active++; maximum = Math.max(maximum, active);
-        await new Promise(resolve => setTimeout(resolve, 20));
-        active--;
-        return call('write_text', { path: `${context.collaboration.id}.txt`, content: 'Worker advice must not execute' });
-      }
-      advice = context.collaboration;
-      entered.resolve(); await release.promise;
-      return call('write_text', { path: 'result.txt', content: 'verified output' });
-    } });
-    let pending;
-    try {
-      await f.create(); await f.start({ maxPlannerCalls: 3 });
-      pending = f.tick(); await entered.promise;
-      assert.equal(f.plans, 3);
-      assert.deepEqual(reservations, [3, 3]);
-      assert.equal((await f.status()).plannerCalls, 3);
-      assert.equal(f.effects, 0);
-      assert.equal(fs.existsSync(path.join(f.root, 'result.txt')), false);
-      assert.equal(maximum, 2);
-      assert.equal(advice.adviceTrust, 'untrusted');
-      assert.equal(advice.workerProposals.length, 2);
-      release.resolve();
-      assert.equal((await pending).status, 'QUEUED', f.dispatchErrors.join('\n'));
-      assert.equal(f.effects, 1);
-      assert.equal(fs.existsSync(path.join(f.root, 'reader.txt')), false);
-      assert.equal(fs.existsSync(path.join(f.root, 'reviewer.txt')), false);
-      const final = await f.tick();
-      assert.equal(final.status, 'COMPLETED', JSON.stringify({ code: final.lastCode, verification: final.verification }));
-      assert.equal(final.plannerCalls, 3);
-      assert.equal(f.plans, 3);
-    } finally { release.resolve(); await pending; await f.dispose(); }
   });
 
   test('insufficient team call budget prevents every worker and coordinator call', async () => {

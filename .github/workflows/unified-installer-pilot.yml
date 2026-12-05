@@ -1,0 +1,472 @@
+name: Unified Installer Pilot (NoPromote)
+on:
+  pull_request:
+    # Match the entire committed Core archive, optional Companion, installer
+    # inputs and acceptance tests. A selective list of private ingress files
+    # missed packaged native worker/lease changes and other transitive inputs.
+    paths:
+      - "src/**"
+      - "tools/**"
+      - "vendor/**"
+      - "assets/**"
+      - "config.json"
+      - "package.json"
+      - "package-lock.json"
+      - "extensions/chatgpt-companion/**"
+      - "packaging/unified/**"
+      - "installer/universal-install-contract.json"
+      - "installer/products.json"
+      - "docs/release-train-0.12.json"
+      - "test/**"
+      - ".github/workflows/unified-installer-pilot.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: unified-pilot-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    name: ${{ matrix.os }} — source-pinned installer
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Assert exact proposed source commit (never PR merge ref)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+      - name: Prepare exact committed Core
+        run: node packaging/unified/prepare.mjs
+      - name: Preserve exact native Core inventory for cross-OS byte comparison
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rc012-native-core-${{ runner.os }}
+          path: packaging/unified/.stage/core/source-manifest.json
+          # Explicit single-file path lives inside hidden .stage; upload-artifact
+          # v4.4+ ignores it without this opt-in. No secrets or other files sent.
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
+      - name: Install pinned packaging tools
+        working-directory: packaging/unified
+        run: npm ci --no-audit --no-fund
+      - name: Verify installed legacy build-tool matcher APIs after npm ci
+        run: node --test test/unified-build-tool-compat.test.mjs test/unified-electron-mirror-fallback.test.mjs
+      - name: Prefetch signed Ubuntu GUI dependencies before long packaging build
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Noble packages belong only on the matching Noble hosted image;
+          # ubuntu-latest advanced to 26.04 and is not a stable OS contract.
+          . /etc/os-release
+          test "${ID:-}" = ubuntu
+          test "${VERSION_ID:-}" = 24.04
+          test "${VERSION_CODENAME:-}" = noble
+          # Trust ONLY the hosted distribution's own signed repository
+          # configuration. Do not force foreign Noble mirrors or strip GPG.
+          test -f /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          test -f /etc/apt/sources.list.d/ubuntu.sources
+          grep -Eq '^Suites:.*noble' /etc/apt/sources.list.d/ubuntu.sources
+          grep -Fq 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends xvfb xauth libnotify4 libsecret-1-0
+      # Chromium's official Linux SUID sandbox requires root:root and mode 4755.
+      # Prepare *only* the pinned Electron helper on an ephemeral same-repo CI
+      # runner. Never use --no-sandbox, alter a user's desktop, or run this
+      # privileged setup on fork-submitted source.
+      - name: Prepare Chromium SUID sandbox on trusted ephemeral Linux CI only
+        if: runner.os == 'Linux' && github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node -p "require('./packaging/unified/node_modules/electron/package.json').version")" = "45.3.0"
+          # Keep the checksum authority in the locked npm package, not the mirror.
+          unset electron_use_remote_checksums npm_config_electron_use_remote_checksums
+          test "$(node -p "require('./packaging/unified/node_modules/electron/checksums.json')['electron-v45.3.0-linux-x64.zip']")" = "4930ece46f988e5874df77e943d98a10655d3da9e268e66ed86c1250bdca089c"
+          # First use the locked official Electron installer. GitHub Releases
+          # can return HTTP 403 to transient hosted runners. Electron officially
+          # supports an alternate mirror; @electron/get retains the embedded
+          # upstream artifact checksum and must fail closed on mismatching bytes.
+          # No TLS bypass, remote checksum override, skip or --no-sandbox.
+          if ! node -e "require('./packaging/unified/node_modules/electron')" >/dev/null 2>&1; then
+            ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/" \
+            ELECTRON_CUSTOM_DIR="v{{ version }}" \
+              node packaging/unified/node_modules/electron/install.js
+          fi
+          node -e "require('./packaging/unified/node_modules/electron')" >/dev/null
+          helper="$GITHUB_WORKSPACE/packaging/unified/node_modules/electron/dist/chrome-sandbox"
+          test -f "$helper" && test ! -L "$helper"
+          test -x "$GITHUB_WORKSPACE/packaging/unified/node_modules/electron/dist/electron"
+          # Electron's pinned binary was fetched through its verified installer.
+          sudo chown root:root "$helper"
+          sudo chmod 4755 "$helper"
+          test "$(stat -c '%u:%a' "$helper")" = "0:4755"
+      - name: Build pinned native Linux Core, Node and Tunnel DEB
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash tools/build-native-linux-package.sh
+      - name: Build package (Linux)
+        if: runner.os == 'Linux'
+        working-directory: packaging/unified
+        run: npm run build:linux
+      - name: Merge native Core, Tunnel and GUI into a single DEB
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash packaging/unified/merge-native-deb.sh
+      - name: Build package (Windows)
+        if: runner.os == 'Windows'
+        working-directory: packaging/unified
+        run: npm run build:win
+      - name: Reject legacy Inno installation on ephemeral Windows runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./test/unified-nsis-migration-guard.ps1
+      - name: Actual native first install and exact uninstall via ONE coordinator on disposable OS (NoPromote)
+        shell: bash
+        run: node test/universal-native-coordinator-hosted.mjs --run --expected-commit "${{ github.event.pull_request.head.sha || github.sha }}"
+      # The native Core and merged candidate now correctly share one version.
+      # A real upgrade must start from different, independently attested bytes.
+      # Source-pinned dev.45 rollback baseline from the successful 2026-11-28
+      # workflow_dispatch. The current historic dev.12 artifact expired under
+      # GitHub's seven-day QA retention; a different-hash cache cannot replace it.
+      # This is still a TEMPORARY QA baseline: expiry must remain a hard failure,
+      # and signed installed rollback requires its own owner acceptance.
+      - name: Fetch exact attested historical Linux DEB (NoPromote)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=GOD13emad/ChatGPTRemoteCommander
+          old_commit=d9a847da34c1488959182676d386e20b308cc15a
+          old_ref=refs/heads/fix/rc012-https-private-tunnel-supervisor-20261128
+          old_hash=64d8ad49a49fff9e78c18a910becba7ceaf4d279fe81851a12ca8a48704171b2
+          run=46139963234
+          gh run view "$run" --repo "$repo" --json headSha,headBranch,conclusion,event | \
+            jq -e --arg sha "$old_commit" --arg ref "$old_ref" \
+            '.headSha==$sha and ("refs/heads/"+.headBranch)==$ref and .conclusion=="success" and .event=="workflow_dispatch"' >/dev/null
+          dest="$GITHUB_WORKSPACE/dist/qa-historical"
+          test ! -e "$dest" && test ! -L "$dest"
+          mkdir -m 700 "$dest"
+          gh run download "$run" --repo "$repo" --name rc-unified-linux-deb-qa --dir "$dest"
+          old="$dest/Remote-Commander-Unified-0.12.0-dev.45-Linux-amd64.deb"
+          test -f "$old" && test ! -L "$old"
+          printf '%s  %s\n' "$old_hash" "$old" | sha256sum -c -
+          gh attestation verify "$old" --repo "$repo" --source-digest "$old_commit" \
+            --source-ref "$old_ref" --signer-workflow "$repo/.github/workflows/unified-installer-pilot.yml" \
+            --deny-self-hosted-runners
+          test "$(dpkg-deb --field "$old" Package)" = chatgpt-remote-commander
+          test "$(dpkg-deb --field "$old" Version)" = '0.12.0~dev.45'
+          test "$(dpkg-deb --field "$old" Architecture)" = amd64
+          candidate="$(node -p "require('./package.json').version.replace('-dev.','~dev.')")"
+          dpkg --compare-versions "$candidate" gt '0.12.0~dev.45'
+          echo RC012_HISTORICAL_DEB_NEWER_CANDIDATE_ASSERTED
+          echo RC012_HISTORICAL_DEB_ATTESTED_PASS
+      - name: One common native install/upgrade/rollback lifecycle on both hosted OSes (NoPromote)
+        shell: bash
+        run: node tools/universal-install/native-smoke.mjs --run --expected-commit "${{ github.event.pull_request.head.sha || github.sha }}"
+      # Keep real fresh-owner lifecycle tests before fixture suites which
+      # may leave synthetic owner records. Never override HOME for effects.
+      - name: Verify packaged profile reconfiguration rejects stale or missing identity records
+        env:
+          RC_PROFILE_RECONFIGURE_TEST_CORE: packaging/unified/.stage/core
+        run: node --test test/profile-reconfigure.test.mjs
+      - name: Verify optional Companion manifest path, hash and permission fail-closed guards
+        run: node --test test/verify-compiled-companion.test.mjs test/browser-companion-targets.test.mjs
+      - name: Verify identical native transaction and OS adapter contracts
+        run: node --test test/universal-native-transaction.test.mjs test/universal-native-os-adapters.test.mjs test/universal-native-manifest.test.mjs test/universal-native-cli-policy.test.mjs
+      - name: Verify native owner/Worker denial and DPAPI custody on both OSes
+        run: npm run test:v012-owner-worker-admission
+      - name: Reject mutated native Core manifests and extraction paths (synthetic negatives)
+        run: node --test test/verify-compiled-core.test.mjs
+      - name: Prove bundled Electron MV3 extension loads and its worker answers in an isolated GUI (NoPromote)
+        if: runner.os == 'Linux' && github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 45s xvfb-run -a packaging/unified/node_modules/.bin/electron packaging/unified/companion-electron-smoke.cjs
+      - name: Test exact source, privilege boundaries and embedded runtime
+        run: node --test test/unified-packaging.test.mjs test/unified-electron-runtime.test.mjs test/unified-migration-preflight.test.mjs test/unified-profile-recovery.test.mjs
+      - name: Real Windows Electron GUI and restricted Core Start/Stop
+        if: runner.os == 'Windows'
+        env:
+          RC_TEST_PACKAGED_GUI: '1'
+        run: node --test test/unified-electron-gui.test.mjs
+      - name: Verify Linux package replaces legacy identity
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb=(dist/unified/*.deb)
+          test "${#deb[@]}" -eq 1
+          test "$(dpkg-deb --field "${deb[0]}" Package)" = "chatgpt-remote-commander"
+          dpkg --compare-versions "$(dpkg-deb --field "${deb[0]}" Version)" gt "0.12.0~dev1-2"
+      - name: Verify actual Linux DEB embeds SHA-pinned public Core
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb=(dist/unified/*.deb)
+          test "${#deb[@]}" -eq 1
+          dest="$RUNNER_TEMP/rc012-compiled-deb-verify"
+          mkdir -p "$dest"
+          dpkg-deb -x "${deb[0]}" "$dest"
+          node test/native-compiled-core-verifier.mjs \
+            --core-root "$dest/opt/Remote Commander/resources/core" \
+            --source-manifest "$(pwd)/packaging/unified/.stage/core/source-manifest.json" \
+            --expected-commit "${{ github.event.pull_request.head.sha || github.sha }}"
+          node test/verify-compiled-companion.mjs \
+            --companion-root "$dest/opt/Remote Commander/resources/companion" \
+            --source-manifest "$(pwd)/packaging/unified/.stage/companion/source-manifest.json" \
+            --expected-commit "${{ github.event.pull_request.head.sha || github.sha }}"
+      - name: Verify actual Windows NSIS embeds SHA-pinned public Core
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exes = @(Get-ChildItem dist/unified/*.exe -File)
+          if ($exes.Count -ne 1) { throw 'NATIVE_CORE_ONE_WINDOWS_INSTALLER_REQUIRED' }
+          $zip = Get-Command 7z.exe -ErrorAction SilentlyContinue
+          $zipPath = if ($zip) { $zip.Source } else { Join-Path $env:ProgramFiles '7-Zip\7z.exe' }
+          if (-not (Test-Path -LiteralPath $zipPath)) { throw 'NATIVE_CORE_NATIVE_7Z_MISSING' }
+          $dest = Join-Path $env:RUNNER_TEMP 'rc012-compiled-nsis-verify'
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          & $zipPath x -t7z -y "-o$dest" $exes[0].FullName 'resources\core\*' 'resources\companion\*'
+          if ($LASTEXITCODE -ne 0) { throw 'NATIVE_CORE_NSIS_EXTRACT_FAILED' }
+          node test/native-compiled-core-verifier.mjs --core-root (Join-Path $dest 'resources/core') --source-manifest (Join-Path (Get-Location) 'packaging/unified/.stage/core/source-manifest.json') --expected-commit '${{ github.event.pull_request.head.sha || github.sha }}'
+          node test/verify-compiled-companion.mjs --companion-root (Join-Path $dest 'resources/companion') --source-manifest (Join-Path (Get-Location) 'packaging/unified/.stage/companion/source-manifest.json') --expected-commit '${{ github.event.pull_request.head.sha || github.sha }}'
+      - name: Artifact fingerprint (Linux)
+        if: runner.os == 'Linux'
+        run: sha256sum dist/unified/*.deb
+      - name: Artifact fingerprint (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-ChildItem dist/unified/*.exe | ForEach-Object {
+            Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256 |
+              Select-Object Path,Hash | Format-List
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: runner.os == 'Linux'
+        with:
+          name: rc-unified-linux-deb-qa
+          path: dist/unified/*.deb
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: runner.os == 'Windows'
+        with:
+          name: rc-unified-windows-nsis-qa
+          path: dist/unified/*.exe
+          retention-days: 7
+          if-no-files-found: error
+
+
+  exact-source-parity:
+    name: Windows + Linux - same Core source, zero live deployment
+    needs: [package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: rc012-native-core-Windows
+          path: ${{ runner.temp }}/windows-source
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: rc012-native-core-Linux
+          path: ${{ runner.temp }}/linux-source
+      - name: Prove native Core source files are byte-equivalent across OS
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          node tools/universal-install/verify-native-parity.mjs --windows "$RUNNER_TEMP/windows-source/source-manifest.json" --linux "$RUNNER_TEMP/linux-source/source-manifest.json" --expected-commit "${{ github.event.pull_request.head.sha || github.sha }}"
+
+
+  linux-owner-credential-qa:
+    # systemd-creds --user is available since systemd v256, not Noble's v255.
+    # This is a REQUIRED separate native-owner custody acceptance, not a
+    # package-compatibility skip and never an authorization for release.
+    name: Linux owner-scoped encrypted credentials v256+ (NoPromote)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Require exact commit, Ubuntu systemd v256+ and no key downgrade
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          source /etc/os-release
+          test "${VERSION_ID:-}" = 26.04
+          version="$(/usr/bin/systemd-creds --version | awk 'NR==1{print $2}')"
+          test "$version" -ge 256
+          /usr/bin/systemd-creds --help | grep -q -- '--user'
+      - name: Prove owner-only encrypted backup survives and refuses tampering
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test --test-name-pattern='^Linux encrypted backup guard independently decrypts an exact owner-local receipt and rejects tampering$' test/unified-migration-preflight.test.mjs
+
+  qa-provenance:
+    # Reuse the already-qualified repository standard GitHub/Sigstore action.
+    # Dispatch-only: untrusted pull requests cannot request attestation
+    # publication, and exact GITHUB_SHA binds the built Core and packages.
+    name: Source-pinned native QA provenance (NoPromote)
+    if: github.event_name == 'workflow_dispatch'
+    needs: [package, exact-source-parity]
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: rc-unified-windows-nsis-qa
+          path: dist/qa-provenance
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: rc-unified-linux-deb-qa
+          path: dist/qa-provenance
+      - name: Verify exactly two same-run native QA assets and immutable source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version="$(node -p "require('./package.json').version")"
+          test "$version" = "$(node -p "require('./docs/release-train-0.12.json').sourceVersion")"
+          [[ "$version" =~ ^0\.12\.0-dev\.[1-9][0-9]*$ ]]
+          win="dist/qa-provenance/Remote-Commander-Unified-$version-Windows-x64.exe"
+          linux="dist/qa-provenance/Remote-Commander-Unified-$version-Linux-amd64.deb"
+          test -s "$win" && test -s "$linux"
+          test "$(find dist/qa-provenance -type f | wc -l)" -eq 2
+          # Use the same exact asset-set policy as the updater. Keep the receipt
+          # outside the package root; it is evidence, not a third release asset.
+          chmod 700 dist/qa-provenance
+          node tools/universal-install/native-release-inventory.mjs "$version" "$GITHUB_WORKSPACE/dist/qa-provenance" --development > "$RUNNER_TEMP/rc012-native-inventory.json"
+          cat "$RUNNER_TEMP/rc012-native-inventory.json"
+          sha256sum "$win" "$linux"
+          echo "RC012_NATIVE_QA_PROVENANCE_INPUTS_VERIFIED sha=$GITHUB_SHA"
+      - name: Attest immutable native QA package bytes (not Stable or installed)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # official v4
+        with:
+          subject-path: 'dist/qa-provenance/*'
+          create-storage-record: false
+      - name: Verify GitHub Sigstore provenance for both exact QA assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          for asset in "dist/qa-provenance/Remote-Commander-Unified-$version-Windows-x64.exe" \
+                       "dist/qa-provenance/Remote-Commander-Unified-$version-Linux-amd64.deb"; do
+            gh attestation verify "$asset" --repo "$GH_REPO" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" \
+              --signer-workflow "$GH_REPO/.github/workflows/unified-installer-pilot.yml" --deny-self-hosted-runners >/dev/null
+          done
+          echo "RC012_NATIVE_QA_PROVENANCE_VERIFIED_NO_PROMOTE sha=$GITHUB_SHA"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: rc012-native-inventory-evidence
+          path: ${{ runner.temp }}/rc012-native-inventory.json
+          if-no-files-found: error
+          retention-days: 7
+
+
+  native-windows-same-family-cycle:
+    # Exact native dev.45/dev.50 binaries; no owner host affected.
+    name: Windows NSIS old-to-candidate-to-old rollback (NoPromote)
+    if: github.event_name == 'workflow_dispatch'
+    needs: [qa-provenance]
+    runs-on: windows-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # official v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # official v7
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # official v8
+        with:
+          name: rc-unified-windows-nsis-qa
+          path: ${{ runner.temp }}/rc012-new-nsis
+      - name: Fetch old exact-source built NSIS from previous qualified run
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $run=46139963234
+          $oldRepo='GOD13emad/ChatGPTRemoteCommander'
+          $oldRef='refs/heads/fix/rc012-https-private-tunnel-supervisor-20261128'
+          $oldCommit='d9a847da34c1488959182676d386e20b308cc15a'
+          $record=gh run view $run --repo $oldRepo --json headSha,headBranch,conclusion,event | ConvertFrom-Json
+          if($LASTEXITCODE -ne 0 -or $record.headSha -cne $oldCommit -or ('refs/heads/'+$record.headBranch) -cne $oldRef -or $record.conclusion -cne 'success' -or $record.event -cne 'workflow_dispatch'){
+            throw 'RC012_NSIS_OLD_NATIVE_SOURCE_UNVERIFIED'
+          }
+          gh run download $run --repo $oldRepo --name rc-unified-windows-nsis-qa --dir (Join-Path $env:RUNNER_TEMP 'rc012-old-nsis')
+          if($LASTEXITCODE -ne 0){throw 'RC012_NSIS_OLD_ASSET_UNAVAILABLE'}
+          $old=Join-Path $env:RUNNER_TEMP 'rc012-old-nsis/Remote-Commander-Unified-0.12.0-dev.45-Windows-x64.exe'
+          if(-not (Test-Path -LiteralPath $old -PathType Leaf)){throw 'RC012_NSIS_OLD_ASSET_NOT_FOUND'}
+          $actual=(Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($actual -cne 'd7f1bd0fe25b64912927f55df0b283bce2eff21bcd3d9f02a515275ac25bf319'){
+            throw 'RC012_NSIS_OLD_ASSET_DIGEST_MISMATCH'
+          }
+          gh attestation verify $old --repo $oldRepo --source-ref $oldRef --source-digest $oldCommit --signer-workflow "$oldRepo/.github/workflows/unified-installer-pilot.yml" --deny-self-hosted-runners | Out-Null
+          if($LASTEXITCODE -ne 0){throw 'RC012_NSIS_OLD_ATTESTATION_UNVERIFIED'}
+      - name: Prove actual same-family NSIS upgrade and rollback without live owner effects
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $version=(node -p 'require("./package.json").version').Trim()
+          $old=Join-Path $env:RUNNER_TEMP 'rc012-old-nsis/Remote-Commander-Unified-0.12.0-dev.45-Windows-x64.exe'
+          $new=Join-Path $env:RUNNER_TEMP ('rc012-new-nsis/Remote-Commander-Unified-'+$version+'-Windows-x64.exe')
+          & ./test/unified-windows-same-family-upgrade-smoke.ps1 -OldInstaller $old -CandidateInstaller $new
+          if($LASTEXITCODE -ne 0){throw 'RC012_NSIS_SAME_FAMILY_NATIVE_QA_FAILED'}

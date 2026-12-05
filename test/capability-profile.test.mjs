@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { migrateCapabilityConfig, compareCapabilityState, deriveCapabilitySet } from '../src/capability-profile.mjs';
+import { migrateCapabilityConfig, compareCapabilityState, deriveCapabilitySet, mergeConfigDefaults } from '../src/capability-profile.mjs';
 
 const defaults = () => ({
   host:'127.0.0.1',port:47831,allowedRoots:['X'],allowedPrograms:['git'],
@@ -220,4 +220,37 @@ test('background browser safety invariant survives Full Power migration',()=>{
   assert.equal(b.workflowBrowserAllowed,false);
   assert.equal(b.userBrowserProfileReuse,false);
   assert.equal(b.savedPasswordExtraction,false);
+});
+
+test('configuration merge cannot inject prototype keys at any depth', () => {
+  const malicious = JSON.parse('{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"powerMode":{"__proto__":{"enabled":true},"constructor":{"prototype":{"enabled":true}},"allowShell":false},"legitimate":{"nested":42,"__proto__":{"polluted":true},"children":[{"constructor":{"prototype":{"polluted":true}},"ok":1}]}}');
+  const merged = mergeConfigDefaults({ powerMode: { allowShell: true, enabled: false } }, malicious);
+  assert.equal({}.polluted, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(merged, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(merged, 'constructor'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(merged.powerMode, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(merged.powerMode, 'constructor'), false);
+  assert.equal(merged.powerMode.enabled, false);
+  assert.equal(merged.powerMode.allowShell, false);
+  assert.deepEqual(merged.legitimate, { nested: 42, children: [{ ok: 1 }] });
+});
+
+test('configuration merge ignores inherited object-valued prototype keys', t => {
+  const key = 'rcCodeqlInheritedObjectProbe';
+  const original = Object.getOwnPropertyDescriptor(Object.prototype, key);
+  const inherited = { privilege: 'unchanged' };
+  Object.defineProperty(Object.prototype, key, {
+    value: inherited, configurable: true, writable: true
+  });
+  t.after(() => {
+    if (original) Object.defineProperty(Object.prototype, key, original);
+    else delete Object.prototype[key];
+  });
+  const malicious = JSON.parse('{"rcCodeqlInheritedObjectProbe":{"privilege":"escalated"},"safe":{"enabled":true}}');
+  const merged = mergeConfigDefaults({}, malicious);
+  assert.equal(inherited.privilege, 'unchanged');
+  assert.equal(Object.prototype[key].privilege, 'unchanged');
+  assert.equal(Object.hasOwn(merged, key), true);
+  assert.deepEqual(merged[key], { privilege: 'escalated' });
+  assert.deepEqual(merged.safe, { enabled: true });
 });

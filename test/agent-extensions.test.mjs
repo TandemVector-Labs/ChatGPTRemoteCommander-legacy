@@ -3,7 +3,28 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import { createAgentExtensionRegistry, validateAgentExtensionManifest } from '../src/agent-extensions.mjs';
+
+test('agent extension inspector accepts only exact code-owned read-only CLI commands',()=>{
+  const script=path.resolve(path.dirname(fileURLToPath(import.meta.url)),
+    '../tools/agent-extension-inspect.mjs');
+  const run=args=>spawnSync(process.execPath,[script,...args],{
+    encoding:'utf8',timeout:6000,windowsHide:true,cwd:os.tmpdir()
+  });
+  const help=run(['--help']);
+  assert.equal(help.status,0,help.stderr);
+  assert.match(help.stdout,/Usage: node tools\/agent-extension-inspect\.mjs/);
+  for(const args of [
+    ['--constructor'],['--toString'],['--help '],['--unknown'],
+    ['--root'],['--skill'],['--capability']
+  ]){
+    const denied=run(args);
+    assert.equal(denied.status,2,JSON.stringify({args,stderr:denied.stderr}));
+    assert.match(denied.stderr,/AGENT_EXTENSION_INSPECT_ARGUMENT_INVALID/);
+  }
+});
 
 function tempRoot() { return fs.mkdtempSync(path.join(os.tmpdir(),'rc-agent-ext-')); }
 function writeExtension(base,name,manifest,{skill=true}={}) {

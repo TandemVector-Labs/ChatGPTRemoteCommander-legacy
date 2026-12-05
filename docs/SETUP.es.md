@@ -1,29 +1,8 @@
 # ChatGPT Remote Commander — configuración actual
 
-> Fuente única: [START_HERE.md](../START_HERE.md). Un asistente de IA debe leer ese archivo primero y no mezclar métodos antiguos.
+El objetivo de la primera versión pública es v0.12.0. El código actual está en NoPromote y no es una versión admitida. Instale el paquete NSIS de Windows o DEB de Linux solo tras verificar la procedencia y la aceptación independiente. No pegue claves en el chat; conserve los perfiles y compruebe una llamada real a system_status.
 
-Standard es la opción más segura. Full/Power Mode es sólo para un equipo de confianza y habilita acceso completo a archivos, Shell y procesos.
-
-**Windows Standard**
-
-```powershell
-& ([scriptblock]::Create((irm 'https://github.com/GOD13emad/ChatGPTRemoteCommander/releases/latest/download/install.ps1'))) -InstallPrerequisites -StartServer
-```
-
-**Windows Power**
-
-```powershell
-& ([scriptblock]::Create((irm 'https://github.com/GOD13emad/ChatGPTRemoteCommander/releases/latest/download/install.ps1'))) -InstallPrerequisites -PowerMode -StartServer
-```
-
-**Linux**
-
-```bash
-curl -fsSL --connect-timeout 15 --max-time 180 https://github.com/GOD13emad/ChatGPTRemoteCommander/releases/latest/download/install.sh | bash -s -- --install-prerequisites --start-server
-```
-
-Después crea Secure MCP Tunnel y Runtime API Key. Nunca pegues la clave en el chat; introdúcela sólo en el prompt local oculto. Crea una Custom App en ChatGPT con Connection = Tunnel, Authentication = None y Scan Tools.
-
-Icono: [plugin-icon.png](../assets/plugin-icon.png). Plugin: [PLUGIN_SETUP.md](PLUGIN_SETUP.md).
-
-FINAL PASS requiere MCP health, Tunnel ready, Scan Tools y una llamada real a `system_status`.
+- [START_HERE.md](../START_HERE.md)
+- [Native installer contract](UNIVERSAL_INSTALLER_V012.md)
+- [Release admission v0.12.0](RELEASE_0.12.0.md)
+- [Plugin setup](PLUGIN_SETUP.md)
