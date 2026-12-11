@@ -357,3 +357,49 @@ test('installed backend rejects environment override into a different data root'
   assert.equal(JSON.parse(probe.stdout).contractVersion,2);
  }finally{fs.rmSync(base,{recursive:true,force:true,maxRetries:30,retryDelay:100});}
 });
+
+test('Windows guardian rejects exact manifest-time junction replacement without false PUBLISHED',
+ {skip:process.platform!=='win32'},()=>{
+ const base=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-win32-guardian-manifest-qa-'));
+ const root=path.join(base,'store'),peer='Linux',id='manifest-race-qa-001';
+ const jobs=path.join(root,'jobs',peer),stage=path.join(root,'staging',peer);
+ const destination=path.join(root,'pairs',peer,'transfers',id),allow=path.join(base,'allowed');
+ const outside=path.join(base,'forged-destination'),source=path.join(allow,'original.bin');
+ const marker=path.join(base,'manifest-hook-attempted.marker'),hook=path.join(base,'manifest-hook.mjs');
+ try{
+  fs.mkdirSync(jobs,{recursive:true});fs.mkdirSync(stage,{recursive:true});
+  fs.mkdirSync(allow,{recursive:true});fs.mkdirSync(outside,{recursive:true});
+  const original=Buffer.from('QA_ONLY_TRUSTED_MANIFEST_RACE_NONSECRET');
+  const forged=Buffer.alloc(original.length,0x58);
+  fs.writeFileSync(source,original);fs.writeFileSync(path.join(outside,'payload.bin'),forged);
+  const st=fs.statSync(source),record=path.join(jobs,id+'.json');
+  fs.writeFileSync(record,JSON.stringify({schema:'ctmesh-durable-v1',id,peer,from:'PC',
+   path:source,sourceRoot:allow,name:'original.bin',bytes:st.size,mtimeMs:st.mtimeMs,
+   ino:st.ino,dev:st.dev,copiedBytes:0,status:'QUEUED',createdAt:'2026-11-29T00:00:00.000Z'}));
+  fs.writeFileSync(hook,
+   "import fs from 'node:fs';\n"+
+   "const orig=fs.writeFileSync.bind(fs);let attempted=false;\n"+
+   "fs.writeFileSync=(f,data,opts)=>{if(!attempted&&String(f)===process.env.TVL_MANIFEST){attempted=true;orig(process.env.TVL_MARK,'attempted');fs.renameSync(process.env.TVL_DEST,process.env.TVL_DEST+'.old');fs.symlinkSync(process.env.TVL_OUTSIDE,process.env.TVL_DEST,'junction');}return orig(f,data,opts);};\n");
+  const p=spawnSync(process.execPath,[installedCli(root),'work','--peer',peer,'--id',id],{
+   env:{...process.env,COMMANDER_TRANSFER_HOME:root,
+    NODE_OPTIONS:'--import='+pathToFileURL(hook).href,
+    TVL_MANIFEST:path.join(fs.realpathSync.native(root),'pairs',peer,'transfers',id,'manifest.json'),
+    TVL_DEST:destination,TVL_OUTSIDE:outside,TVL_MARK:marker},
+   encoding:'utf8',timeout:45000,windowsHide:true});
+  assert.equal(p.error,undefined,String(p.error||''));
+  assert.equal(p.status,0,p.stderr||String(p.signal));
+  assert.equal(fs.existsSync(marker),true,'child manifest-time hook was not executed');
+  assert.equal(fs.existsSync(path.join(outside,'manifest.json')),false,
+   'manifest was written through a swapped destination junction');
+  assert.equal(fs.lstatSync(destination).isSymbolicLink(),false,
+   'destination directory was displaced despite the Windows guardian');
+  const job=JSON.parse(fs.readFileSync(record,'utf8'));
+  assert.equal(job.status,'FAILED','failed native rename must never be recorded PUBLISHED');
+  assert.deepEqual(fs.readFileSync(path.join(outside,'payload.bin')),forged,'external data changed');
+  assert.deepEqual(fs.readFileSync(source),original,'original source changed');
+ }finally{
+  try{if(fs.lstatSync(destination).isSymbolicLink())fs.unlinkSync(destination);}
+  catch(e){if(e.code!=='ENOENT')throw e;}
+  fs.rmSync(base,{recursive:true,force:true,maxRetries:30,retryDelay:100});
+ }
+});
