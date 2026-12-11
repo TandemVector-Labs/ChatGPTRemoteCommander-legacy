@@ -2,6 +2,7 @@
 // R47 read-only safety preflight; no network, installer, shell or auto-promotion.
 import fs from 'node:fs';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 export const PRODUCTS=['browser','windows-control-center','linux-control-center'];
 export const HOSTS=['windows-primary','windows-secondary','linux-primary','linux-secondary'];
 export const GATES=[
@@ -57,7 +58,11 @@ if(process.argv[1]&&path.basename(process.argv[1])==='ui-release-gate.mjs'){
  if((a.length!==2&&a.length!==3)||a[0]!=='--manifest'||(a[2]&&a[2]!=='--require-ready')){
   console.error('USAGE --manifest FILE [--require-ready]');process.exitCode=2;
  }else{
-  try{const r=evaluate(JSON.parse(fs.readFileSync(path.resolve(a[1]),'utf8')));
+  try{
+   const trustedManifest=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../docs/UI_RELEASE_CANDIDATE_R47.json');
+   if(a[1]!==trustedManifest&&a[1]!=='docs/UI_RELEASE_CANDIDATE_R47.json')
+    throw new Error('UNTRUSTED_UI_RELEASE_MANIFEST_PATH');
+   const r=evaluate(JSON.parse(fs.readFileSync(trustedManifest,'utf8')));
    console.log(JSON.stringify(r,null,2));if(a[2]==='--require-ready')process.exitCode=3;
   }catch(e){console.error(String(e.message||e));process.exitCode=2;}
  }

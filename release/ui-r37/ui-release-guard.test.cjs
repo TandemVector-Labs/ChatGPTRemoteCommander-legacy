@@ -27,6 +27,12 @@ test('real manifest status reports BLOCKED while enforce returns dedicated nonze
  const blocked=spawnSync(process.execPath,[...args,'--enforce',source],{encoding:'utf8'});
  assert.equal(blocked.status,78);
 });
+test('R37 CLI rejects untrusted manifest paths',()=>{
+ const cli=path.join(__dirname,'ui-release-guard.cjs');
+ const p=spawnSync(process.execPath,[cli,'--status','/tmp/untrusted-r37.json'],{encoding:'utf8'});
+ assert.equal(p.status,77);
+ assert.match(p.stderr,/R37_SCHEMA_MANIFEST_PATH/);
+});
 test('synthetic complete evidence grants STAGING ELIGIBILITY only, not install',()=>{
  const m=fresh();
  m.status='APPROVED';

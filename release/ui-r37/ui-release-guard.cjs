@@ -97,16 +97,20 @@ function inspect(m){
     'Only stage exact immutable artifacts after local independent signature/hash checks; canary+rollback acceptance required before actual activation.'
  };
 }
+const trustedManifest=path.join(__dirname,'ui-channel-r37.json');
 function load(file){
- const stat=fs.lstatSync(file);
+ ensure(typeof file==='string'&&[
+  trustedManifest,'ui-channel-r37.json','release/ui-r37/ui-channel-r37.json'
+ ].includes(file),'MANIFEST_PATH');
+ const stat=fs.lstatSync(trustedManifest);
  ensure(stat.isFile()&&!stat.isSymbolicLink()&&stat.size<65536,'MANIFEST_FILE');
- return JSON.parse(fs.readFileSync(file,'utf8'));
+ return JSON.parse(fs.readFileSync(trustedManifest,'utf8'));
 }
 if(require.main===module){
  try{
   const mode=process.argv[2],file=process.argv[3];
   ensure((mode==='--status'||mode==='--enforce')&&typeof file==='string','CLI');
-  const res=inspect(load(path.resolve(file)));
+  const res=inspect(load(file));
   console.log(JSON.stringify(res,null,2));
   if(mode==='--enforce'&&res.status!=='STAGE_ELIGIBLE_NOT_INSTALLED')process.exitCode=78;
  }catch(e){console.error(String(e.stack||e));process.exitCode=77;}

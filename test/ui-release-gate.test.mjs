@@ -46,6 +46,12 @@ test('CLI --require-ready cannot trigger update',()=>{
  p=spawnSync(process.execPath,[cli,'--manifest',manifest,'--install'],{encoding:'utf8'});
  assert.equal(p.status,2);
 });
+test('R47 CLI rejects untrusted manifest paths',()=>{
+ const cli=resolve(root,'tools/ui-release-gate.mjs');
+ const p=spawnSync(process.execPath,[cli,'--manifest','/tmp/untrusted-r47.json'],{encoding:'utf8'});
+ assert.equal(p.status,2);
+ assert.match(p.stderr,/UNTRUSTED_UI_RELEASE_MANIFEST_PATH/);
+});
 test('schema cardinalities',()=>{assert.equal(new Set(HOSTS).size,4);assert.equal(new Set(GATES).size,8);});
 
 test('R63 new Browser HEAD has four completed success runs but fleet release is blocked',()=>{
