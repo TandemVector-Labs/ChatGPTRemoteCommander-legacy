@@ -10,6 +10,16 @@ import { boundNodeTestConcurrency, parseQualificationArgs, prioritizeSensitiveQu
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const read=rel=>fs.readFileSync(path.join(root,rel),'utf8');
 
+test('local audit runs the provenance regression before scanning history',()=>{
+  const pkg=JSON.parse(read('package.json'));
+  const phases=pkg.scripts.audit.split('&&').map(part=>part.trim());
+  const regression='node --test test/security-audit-provenance.test.mjs';
+  const scan='node test/security-audit.mjs';
+  assert.equal(phases.filter(part=>part===regression).length,1,'audit must run the provenance regression exactly once');
+  assert.equal(phases.filter(part=>part===scan).length,1,'audit must retain the original history scanner');
+  assert.ok(phases.indexOf(regression)<phases.indexOf(scan),'audit regression must run before the scanner');
+});
+
 test('qualification paths bound full test file concurrency',()=>{
   const pkg=JSON.parse(read('package.json'));
   const original=pkg.scripts.test;
