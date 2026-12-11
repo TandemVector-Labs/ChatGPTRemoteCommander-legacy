@@ -20,6 +20,18 @@ test('local audit runs the provenance regression before scanning history',()=>{
   assert.ok(phases.indexOf(regression)<phases.indexOf(scan),'audit regression must run before the scanner');
 });
 
+test('command timeout regression is wired once into both qualification chains',()=>{
+  const pkg=JSON.parse(read('package.json'));
+  for(const name of ['check','test']){
+    const phases=pkg.scripts[name].split('&&').map(part=>part.trim().split(/\s+/));
+    const matches=phases.filter(a=>a[0]==='node'&&a[1]==='--test'&&a.includes('test/command-timeout.test.mjs'));
+    assert.equal(matches.length,1,name+' must run the timeout regression exactly once');
+    assert.equal(matches[0].filter(a=>a==='test/command-timeout.test.mjs').length,1);
+  }
+  const checks=pkg.scripts.check.split('&&').map(part=>part.trim().split(/\s+/));
+  assert.equal(checks.filter(a=>a[0]==='node'&&a[1]==='--check'&&a[2]==='src/command-timeout.mjs').length,1);
+});
+
 test('qualification paths bound full test file concurrency',()=>{
   const pkg=JSON.parse(read('package.json'));
   const original=pkg.scripts.test;
