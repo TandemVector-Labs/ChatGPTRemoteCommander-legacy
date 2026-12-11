@@ -1,6 +1,7 @@
 // Durable workflow adapter. Stored memory is data, never authority.
 // Autonomous scheduler may reconcile evidence automatically, but it never blind-replays mutations.
 import { WorkflowStore, fail } from './workflow-store.mjs';
+import { normalizeSchedulerPolicy } from './workflow-autonomy.mjs';
 import { deriveCapabilitySet, FULL_WORKFLOW_EXECUTION_TOOLS } from './capability-profile.mjs';
 import path from 'node:path';
 import { createProjectEngine } from './project-engine.mjs';
@@ -101,7 +102,7 @@ export function createWorkflowTools({ config, roots, device, configSha256, looku
     capabilities: deriveCapabilitySet(config)
   };
   const defaultExecutionProfile = settings.executionProfile?.default ?? {};
-  const schedulerPolicy = settings.scheduler ?? { enabled:false };
+  const schedulerPolicy = normalizeSchedulerPolicy(settings.scheduler ?? { enabled:false });
   const store = new WorkflowStore({
     directory: settings.directory, rootLeaseDirectory: settings.rootLeaseDirectory ?? settings.directory,
     allowedRoots: roots, device, configSha256,
@@ -267,8 +268,7 @@ export function createWorkflowTools({ config, roots, device, configSha256, looku
 
   let timer=null;
   if (schedulerPolicy?.enabled === true) {
-    const interval = Number.isSafeInteger(Number(schedulerPolicy.intervalMs)) && Number(schedulerPolicy.intervalMs)>=1000
-      ? Number(schedulerPolicy.intervalMs) : 5000;
+    const interval = Math.max(1000, Math.min(2147483647, schedulerPolicy.intervalMs));
     timer=setInterval(()=>{ schedulerTick({includeDisabled:false}).catch(()=>{}); },interval);
     timer.unref?.();
   }

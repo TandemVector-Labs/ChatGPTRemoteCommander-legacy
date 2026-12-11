@@ -1,6 +1,7 @@
 param(
   [string]$SourceRef = 'v0.10.23',
   [string]$ExpectedCommit = '',
+  [switch]$CiLegacySource,
   [ValidateSet('Power','Standard')][string]$AccessMode = 'Power',
   [ValidateSet('Auto','On','Off')][string]$GuiControl = 'Auto',
   [string]$InstallDir = '',
@@ -18,6 +19,15 @@ $script:BootstrapGitHubToken = [Environment]::GetEnvironmentVariable('RC_GITHUB_
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = 'https://github.com/GOD13emad/ChatGPTRemoteCommander.git'
+if ($CiLegacySource) {
+  # Deliberately CI-only: live-owner installs retain their canonical repository.
+  if ([Environment]::GetEnvironmentVariable('GITHUB_ACTIONS','Process') -cne 'true' -or
+      [Environment]::GetEnvironmentVariable('GITHUB_REPOSITORY','Process') -cne 'TandemVector-Labs/ChatGPTRemoteCommander-legacy' -or
+      $ExpectedCommit -cnotmatch '^[0-9a-fA-F]{40}$') {
+    throw 'CI_LEGACY_SOURCE_DENIED'
+  }
+  $Repo = 'https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git'
+}
 $BootstrapRoot = Join-Path $env:ProgramData 'ChatGPTRemoteCommander\bootstrap'
 $ManifestPath = Join-Path $env:ProgramData 'ChatGPTRemoteCommander\server-install-allowlist.json'
 $Downloads = Join-Path $BootstrapRoot ('downloads-' + [guid]::NewGuid().ToString('N'))
@@ -305,6 +315,7 @@ try {
   if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'Staged install.ps1 is missing.' }
   $args = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$installer,'-SourceRef',$SourceRef,'-ExpectedCommit',$resolved)
   if ($AccessMode -eq 'Power') { $args += '-PowerMode' } else { $args += '-StandardMode' }
+  if ($CiLegacySource) { $args += '-CiLegacySource' }
   if ($InstallDir) { $args += @('-InstallDir',$InstallDir) }
   if (-not $NoStartServer) { $args += '-StartServer' }
   if ($guiEnabled -and $AccessMode -eq 'Power') { $args += '-GuiControl' } else { $args += '-DisableGuiControl' }

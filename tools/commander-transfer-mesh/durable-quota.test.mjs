@@ -6,7 +6,13 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const cli=fileURLToPath(new URL('./durable-send.mjs',import.meta.url));
-const call=(root,...args)=>execFileSync(process.execPath,[cli,...args],{encoding:'utf8',timeout:12000,env:{...process.env,COMMANDER_TRANSFER_HOME:root}});
+function installedCli(root){
+ const file=path.join(root,'durable-send.mjs');
+ if(!fs.existsSync(file))fs.copyFileSync(cli,file);
+ return file;
+}
+
+const call=(root,...args)=>execFileSync(process.execPath,[installedCli(root),...args],{encoding:'utf8',timeout:12000,env:{...process.env,COMMANDER_TRANSFER_HOME:root}});
 test('limits fail closed before queue admission and do not leave admission locks',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-quota-'));
  try{

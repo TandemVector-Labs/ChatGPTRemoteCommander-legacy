@@ -11,11 +11,21 @@ param(
   [switch]$SkipTunnelClient,
   [string]$TunnelClientVersion = '0.0.15',
   [string]$SourceRef = 'v0.10.23',
-  [string]$ExpectedCommit = ''
+  [string]$ExpectedCommit = '',
+  [switch]$CiLegacySource
 )
 $ErrorActionPreference = 'Stop'
 
 $Repo = 'https://github.com/GOD13emad/ChatGPTRemoteCommander.git'
+if ($CiLegacySource) {
+  # Deliberately CI-only: live-owner installs retain their canonical repository.
+  if ([Environment]::GetEnvironmentVariable('GITHUB_ACTIONS','Process') -cne 'true' -or
+      [Environment]::GetEnvironmentVariable('GITHUB_REPOSITORY','Process') -cne 'TandemVector-Labs/ChatGPTRemoteCommander-legacy' -or
+      $ExpectedCommit -cnotmatch '^[0-9a-fA-F]{40}$') {
+    throw 'CI_LEGACY_SOURCE_DENIED'
+  }
+  $Repo = 'https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git'
+}
 
 if ($PowerMode -and $StandardMode) {
   throw 'Use only one of -PowerMode or -StandardMode.'

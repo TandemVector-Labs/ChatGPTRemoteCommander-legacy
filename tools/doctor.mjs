@@ -11,16 +11,42 @@ const DEFAULT_TIMEOUT_MS = 5000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 export function validateEndpoint(value) {
+  if (typeof value !== 'string' || value.length > 256 || value.includes('\\')) {
+    throw new Error('doctor endpoint must use a canonical URL');
+  }
   const url = new URL(value);
-  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('doctor endpoint must use http or https');
   if (url.username || url.password) throw new Error('doctor endpoint must not contain credentials');
   if (url.search || url.hash) throw new Error('doctor endpoint must not contain query or fragment');
-  const host = url.hostname.toLowerCase();
-  if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) {
-    throw new Error('doctor endpoint must be loopback-only');
+  if (!['127.0.0.1', '[::1]'].includes(url.hostname)) {
+    throw new Error('doctor endpoint must be numeric loopback-only');
   }
-  if (!url.pathname.endsWith('/mcp')) throw new Error('doctor endpoint path must end with /mcp');
+  if (url.protocol !== 'http:') throw new Error('doctor endpoint must use http');
+  if (url.pathname !== '/mcp') throw new Error('doctor endpoint path must be exactly /mcp');
+  const port = Number(url.port);
+  if (!Number.isSafeInteger(port) || port < 1024 || port > 65535) {
+    throw new Error('doctor endpoint must include a nonprivileged explicit port');
+  }
+  if (url.href !== value) throw new Error('doctor endpoint must use a canonical URL');
   return url;
+}
+
+function validateRequestTarget(value) {
+  const url = value instanceof URL ? value : new URL(value);
+  if (url.pathname !== '/mcp' && url.pathname !== '/health') {
+    throw new Error('doctor request target must be /mcp or /health');
+  }
+  const base = validateEndpoint(url.origin + '/mcp');
+  if (url.href !== base.origin + url.pathname) {
+    throw new Error('doctor request target must be canonical');
+  }
+  return url.href;
+}
+
+function validateTimeout(value) {
+  if (!Number.isSafeInteger(value) || value < 500 || value > 30000) {
+    throw new Error('--timeout-ms must be an integer between 500 and 30000');
+  }
+  return value;
 }
 
 export function parseArgs(argv) {
@@ -35,26 +61,49 @@ export function parseArgs(argv) {
     else if (arg === '--timeout-ms') out.timeoutMs = Number(argv[++i]);
     else throw new Error(`unknown argument: ${arg}`);
   }
-  if (!Number.isInteger(out.timeoutMs) || out.timeoutMs < 500 || out.timeoutMs > 30000) {
-    throw new Error('--timeout-ms must be an integer between 500 and 30000');
-  }
-  validateEndpoint(out.endpoint);
+  out.timeoutMs = validateTimeout(out.timeoutMs);
+    validateEndpoint(out.endpoint);
   return out;
 }
 
 async function readBounded(response) {
   const declared = Number(response.headers.get('content-length') || 0);
-  if (declared > MAX_RESPONSE_BYTES) throw new Error('response too large');
-  const text = await response.text();
-  if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) throw new Error('response too large');
-  return text;
+  if (declared > MAX_RESPONSE_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('response too large');
+  }
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
+  let text = '';
+  let complete = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        complete = true;
+        break;
+      }
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) throw new Error('response too large');
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) throw new Error('response too large');
+    return text;
+  } finally {
+    if (!complete) await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }
 
 async function requestJson(url, init, timeoutMs) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), validateTimeout(timeoutMs));
   try {
-    const response = await fetch(url, { ...init, signal: controller.signal, redirect: 'error' });
+    const target = validateRequestTarget(url);
+    const response = await fetch(target, { ...init, signal: controller.signal, redirect: 'error' });
     const text = await readBounded(response);
     if (!response.ok) throw new Error(`HTTP ${response.status}: ${text.slice(0, 300)}`);
     return text ? JSON.parse(text) : null;
@@ -91,7 +140,7 @@ export async function runDoctor(options = {}) {
   const pkg = JSON.parse(await readFile(packagePath, 'utf8'));
   const endpoint = validateEndpoint(options.endpoint || DEFAULT_ENDPOINT);
   const expectedVersion = options.expectedVersion || pkg.version;
-  const timeoutMs = options.timeoutMs || DEFAULT_TIMEOUT_MS;
+  const timeoutMs = validateTimeout(options.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : options.timeoutMs);
   const checks = [];
   const warnings = [];
   let id = 1;

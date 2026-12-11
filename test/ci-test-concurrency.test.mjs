@@ -10,6 +10,28 @@ import { boundNodeTestConcurrency, parseQualificationArgs, prioritizeSensitiveQu
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const read=rel=>fs.readFileSync(path.join(root,rel),'utf8');
 
+test('local audit runs the provenance regression before scanning history',()=>{
+  const pkg=JSON.parse(read('package.json'));
+  const phases=pkg.scripts.audit.split('&&').map(part=>part.trim());
+  const regression='node --test test/security-audit-provenance.test.mjs';
+  const scan='node test/security-audit.mjs';
+  assert.equal(phases.filter(part=>part===regression).length,1,'audit must run the provenance regression exactly once');
+  assert.equal(phases.filter(part=>part===scan).length,1,'audit must retain the original history scanner');
+  assert.ok(phases.indexOf(regression)<phases.indexOf(scan),'audit regression must run before the scanner');
+});
+
+test('command timeout regression is wired once into both qualification chains',()=>{
+  const pkg=JSON.parse(read('package.json'));
+  for(const name of ['check','test']){
+    const phases=pkg.scripts[name].split('&&').map(part=>part.trim().split(/\s+/));
+    const matches=phases.filter(a=>a[0]==='node'&&a[1]==='--test'&&a.includes('test/command-timeout.test.mjs'));
+    assert.equal(matches.length,1,name+' must run the timeout regression exactly once');
+    assert.equal(matches[0].filter(a=>a==='test/command-timeout.test.mjs').length,1);
+  }
+  const checks=pkg.scripts.check.split('&&').map(part=>part.trim().split(/\s+/));
+  assert.equal(checks.filter(a=>a[0]==='node'&&a[1]==='--check'&&a[2]==='src/command-timeout.mjs').length,1);
+});
+
 test('qualification paths bound full test file concurrency',()=>{
   const pkg=JSON.parse(read('package.json'));
   const original=pkg.scripts.test;
@@ -235,4 +257,180 @@ test('R470 Windows fixture extracts failing test and counters without persisting
   const many=run([file,file.replace('fixture','duplicate')]);
   assert.equal(many.status,'AMBIGUOUS_MULTIPLE_MATCHING_LOGS');
   assert.equal(many.failureTests.length,0,'never guess newest');
+});
+
+test('R157 stage verifier derives version from the validated updater receipt and reports fail-closed stage identity',()=>{
+  const workflow=read('.github/workflows/windows-updater-e2e-r157.yml');
+  assert.ok(workflow.includes("$" + "report.version"),'expected stage version must come from actual updater receipt');
+  assert.ok(workflow.includes("R157_STAGE_VERSION_UNVERIFIED"));
+  assert.ok(workflow.includes("R157_STAGE_DIAG"),'stage probe should expose only bounded, nonsensitive counts');
+  assert.ok(workflow.includes("R157_EXACT_STAGE_MISSING"));
+  assert.ok(workflow.includes("R157_STAGE_GIT_HEAD_MISMATCH"));
+  assert.ok(workflow.includes("git.exe -C $" + "stage rev-parse HEAD"),'staged checkout must match immutable PR commit');
+  assert.ok(!workflow.includes("('releases\\v0.10.21-'+$" + "sha.Substring(0,12))"),'hardcoded release version is not authoritative');
+  assert.ok(workflow.includes("R157_UNEXPECTED_ROUTE_PROMOTION"),'positive/negative NoPromote checks preserved');
+});
+
+
+test('R157 staged Windows receipt verifier must parse as PowerShell and retain step order',()=>{
+  const workflow=read('.github/workflows/windows-updater-e2e-r157.yml');
+  const marker='      - name: Independently verify exact Job receipts and no promotion';
+  const next='      - name: R470 derive a bounded, allowlisted failure diagnostic';
+  const first=workflow.indexOf(marker);
+  const last=workflow.indexOf(next,first);
+  assert.ok(first>=0 && last>first,'expected exactly ordered qualification/verifier and diagnostic steps');
+  assert.equal(workflow.indexOf(marker,first+1),-1,'single stage verifier step only');
+  const section=workflow.slice(first,last);
+  const runHeader='        run: |';
+  const runStart=section.indexOf(runHeader);
+  assert.ok(runStart>=0,'verifier must contain a real run script');
+  const body=section.slice(runStart+runHeader.length).replace(/^\r?\n/,'');
+  const lines=body.split(/\r?\n/).filter(x=>x.length>0);
+  assert.ok(lines.length>=45,'missing verifier script lines');
+  assert.ok(lines.every(x=>x.startsWith('          ')),
+    'all verifier script source must remain inside YAML block scalar');
+  const script=lines.map(x=>x.slice(10)).join('\n');
+  const sequence=[
+    'R157_BAD_RESULT_','R157_PROFILE_GATE_FAIL',
+    'R157_JOB_COUNT_','R157_UNEXPECTED_ROUTE_PROMOTION',
+    'R157_ORPHANS_','R157_STAGE_VERSION_UNVERIFIED',
+    'R157_EXACT_STAGE_MISSING','R157_STAGE_GIT_HEAD_MISMATCH',
+    'R157_PASS source='
+  ];
+  let index=-1;
+  for(const item of sequence){
+    const at=script.indexOf(item,index+1);
+    assert.ok(at>index,'missing or out-of-order fail-closed gate: '+item);
+    index=at;
+  }
+  if(process.platform==='win32'){
+    const verify='$tokens=$null; $errors=$null; [Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(),[ref]$tokens,[ref]$errors)|Out-Null; if(@($errors).Count){ $errors | ForEach-Object { [Console]::Error.WriteLine($_.Message) }; exit 1 }';
+    const result=spawnSync('pwsh.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',verify],
+      {input:script,encoding:'utf8',timeout:10000});
+    assert.equal(result.status,0,'PowerShell syntax invalid: '+result.stderr);
+  }
+});
+
+
+test('R470 native dual-reporter diagnostics remain bounded, redacted, and fail closed', t=>{
+  if(process.platform!=='win32') return t.skip('requires PowerShell on Windows; static checks remain cross-platform');
+  const sourceSha='05bcc809b65a43c5f383bc9d1e65eb5c03151253';
+  const script=path.join(root,'tools','diagnose-updater-gate-r470.ps1');
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),'rc-r470-dual-reporter-'));
+  const fixture=path.join(base,'expected-failure.test.mjs');
+  const fixtureBody=[
+    "import test from 'node:test';",
+    "test('bounded public fixture failure',()=>{ throw new Error('EXPECTED_SYNTHETIC_TEST_FAILURE') });",
+    ''
+  ].join('\n');
+  try {
+    fs.writeFileSync(fixture,fixtureBody,'utf8');
+    function verifyFormat(kind) {
+      const dir=path.join(base,kind);
+      const logDir=path.join(dir,'STATE','ChatGPTRemoteCommander','update-logs');
+      fs.mkdirSync(logDir,{recursive:true});
+      const name='qualification-output-qualification-test-'+sourceSha.slice(0,12)+'-fixture.stdout.log';
+      const log=path.join(logDir,name);
+      if(['tap','spec'].includes(kind)){
+        const childEnv={...process.env};
+        delete childEnv.NODE_TEST_CONTEXT; // nested test runner must not reuse parent test-worker identity
+        const native=spawnSync(process.execPath,['--test','--test-reporter='+kind,fixture],
+          {encoding:'utf8',timeout:15000,env:childEnv});
+        assert.equal(native.status,1,'synthetic Node test must fail: '+kind);
+        fs.writeFileSync(log,native.stdout,'utf8');
+      } else if(kind==='unknown'){
+        fs.writeFileSync(log,'NOT_A_RECOGNIZED_NODE_REPORTER\n','utf8');
+      } else if(kind==='redaction'){
+        fs.writeFileSync(log,'\u2716 bearer authorization private_key SENSITIVE_SENTINEL\n\u2139 fail 1\n','utf8');
+      } else if(kind==='private-win-path'){
+        fs.writeFileSync(log,'\u2716 failure at C:/Users/PRIVATE_ACCOUNT/Documents/confidential-data\n\u2139 fail 1\n','utf8');
+      } else if(kind==='public-url'){
+        fs.writeFileSync(log,'\u2716 request http://127.0.0.1:47831/router/status failed\n\u2139 fail 1\n','utf8');
+      } else if(kind==='private-posix-path'){
+        fs.writeFileSync(log,'not ok 1 - failure at /home/PRIVATE_ACCOUNT/confidential-data\n# fail 1\n','utf8');
+      } else if(kind==='multiple'){
+        fs.writeFileSync(log,'TAP version 13\n','utf8');
+        fs.writeFileSync(path.join(logDir,name.replace('fixture','other')),'TAP version 13\n','utf8');
+      } else {throw new Error('unexpected fixture');}
+      const diagnostic=spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-File',
+        script,'-Root',dir,'-ExpectedCommit',sourceSha],{encoding:'utf8',timeout:15000});
+      assert.equal(diagnostic.status,0,'sanitized diagnostic failed: '+kind+' '+diagnostic.stderr);
+      const reportText=fs.readFileSync(path.join(dir,'DIAGNOSTIC_R470.json'),'utf8');
+      assert.ok(!reportText.includes(base),'do not include absolute fixture paths');
+      assert.ok(!reportText.includes('SENSITIVE_SENTINEL'),'do not include test-only secret sentinel');
+      const report=JSON.parse(reportText);
+      assert.equal(report.rawLogIncluded,false);
+      assert.equal(report.secretsIncluded,false);
+      return report;
+    }
+    const tap=verifyFormat('tap');
+    assert.equal(tap.status,'TAP_SUMMARY_EXTRACTED');
+    assert.equal(tap.tapCounts.fail,'1');
+    assert.equal(tap.failureTests.length,1);
+    const spec=verifyFormat('spec');
+    assert.equal(spec.status,'SPEC_SUMMARY_EXTRACTED');
+    assert.equal(spec.tapCounts.fail,'1');
+    assert.equal(spec.failureTests.length,1,'spec summary must not count duplicate failure labels');
+    assert.ok(spec.failureTests[0].publicTestName.includes('bounded public fixture failure'));
+    const unknown=verifyFormat('unknown');
+    assert.equal(unknown.status,'OUTPUT_FORMAT_UNRECOGNIZED');
+    assert.equal(unknown.failureTests.length,0);
+    const sensitive=verifyFormat('redaction');
+    assert.equal(sensitive.status,'SPEC_SUMMARY_EXTRACTED');
+    assert.equal(sensitive.failureTests[0].publicTestName,'REDACTED_TEST_NAME');
+    const winPrivate=verifyFormat('private-win-path');
+    assert.equal(winPrivate.status,'SPEC_SUMMARY_EXTRACTED');
+    assert.equal(winPrivate.failureTests[0].publicTestName,'REDACTED_TEST_NAME');
+    const publicUrl=verifyFormat('public-url');
+    assert.equal(publicUrl.status,'SPEC_SUMMARY_EXTRACTED');
+    assert.ok(publicUrl.failureTests[0].publicTestName.includes('http://127.0.0.1:47831/router/status'),
+      'public localhost endpoint must not be mistaken for a host filesystem path');
+    const posixPrivate=verifyFormat('private-posix-path');
+    assert.equal(posixPrivate.status,'TAP_SUMMARY_EXTRACTED');
+    assert.equal(posixPrivate.failureTests[0].publicTestName,'REDACTED_TEST_NAME');
+    const ambiguous=verifyFormat('multiple');
+    assert.equal(ambiguous.status,'AMBIGUOUS_MULTIPLE_MATCHING_LOGS');
+    assert.equal(ambiguous.matchingLogCount,2);
+    assert.equal(ambiguous.failureTests.length,0);
+  } finally {
+    fs.rmSync(base,{recursive:true,force:true});
+  }
+});
+
+test('concurrency smoke bounds startup and detects failed owned child without weakening action assertions',()=>{
+  const smoke=read('test/concurrency-smoke.mjs');
+  for (const marker of [
+    'const startupDeadline = startupStartedAt + 30000',
+    "server.once('exit'",
+    "server.once('error'",
+    'AbortSignal.timeout(Math.min(1000, remaining))',
+    'CONCURRENCY_HEALTH_CHILD_EXIT',
+    'CONCURRENCY_HEALTH_STARTUP_TIMEOUT',
+    'CONCURRENCY_STATE_STARTUP_TIMEOUT',
+    'waitForRuntimeState(Math.max(1, startupDeadline - Date.now()))',
+    'CONCURRENCY_SMOKE_PASS',
+    'liveRuntimeStateAfter'
+  ]) assert.ok(smoke.includes(marker),marker);
+  assert.ok(!smoke.includes('for (let attempt = 0; attempt < 100; attempt += 1)'),
+    'obsolete fixed 10-second polling loop must not be revived');
+  assert.ok(!smoke.includes('server did not become healthy: ${serverOutput}'),
+    'do not expose unsanitized child output in public CI');
+});
+
+test('CI events avoid redundant feature-branch push while retaining required full PR and main/tag coverage',()=>{
+  const workflow=read('.github/workflows/ci.yml');
+  const events=workflow.match(/^on:\r?\n([\s\S]*?)^permissions:/m)?.[1];
+  assert.ok(events,'CI event block must be present');
+  const push=events.match(/^  push:\r?\n([\s\S]*?)(?=^  pull_request:)/m)?.[1];
+  assert.ok(push,'CI still needs a push event');
+  assert.match(push,/^    branches:\r?\n      - main\r?$/m,'main pushes must still run CI');
+  assert.match(push,/^    tags:\r?\n      - '\*\*'\r?$/m,'all tag pushes retain CI');
+  assert.match(events,/^  pull_request:\s*$/m,'PR checks remain unfiltered, including stacked PRs');
+  assert.equal((events.match(/^  push:/gm)||[]).length,1);
+  assert.equal((events.match(/^  pull_request:/gm)||[]).length,1);
+  const remainder=workflow.slice(workflow.indexOf('permissions:'));
+  assert.match(remainder,/os: \[windows-latest, ubuntu-latest\]/,'both operating systems remain required');
+  assert.ok(remainder.includes('Run qualification check with bounded Windows file concurrency'));
+  assert.ok(remainder.includes('Run qualification suite with bounded Windows file concurrency'));
+  assert.ok(remainder.includes('run: npm run audit'),'security audit remains required');
 });

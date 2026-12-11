@@ -9,8 +9,12 @@ import {fileURLToPath} from 'node:url';
 
 const tool=path.join(path.dirname(fileURLToPath(import.meta.url)),'backend-update.mjs');
 const candidate=path.join(path.dirname(fileURLToPath(import.meta.url)),'durable-send.mjs');
+// Preserve the previously qualified V2 pilot bytes independently of a security candidate.
+const acceptedV2=path.join(path.dirname(fileURLToPath(import.meta.url)),
+  'fixtures','accepted-v2-durable-send.mjs.txt');
 const shaFile=file=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const expectedCandidate='3d7c740fcf8b43bfce4f3a470d286b0de6cc6c59b1aeeeef624381b74c1cca66';
+const hardenedCandidate='9d66706e15dd9023e110b32b3c5f0631dcd9d4875952e6414e7a7cf304570680';
 const proc=(...args)=>spawnSync(process.execPath,[tool,...args],{encoding:'utf8',timeout:15000,windowsHide:true});
 function fixture(callback){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-r16-backend-tx-'));
@@ -39,8 +43,9 @@ function fixture(callback){
  }
 }
 const message=r=>(r.stderr||'')+(r.stdout||'');
-test('source candidate SHA is pinned and V2 capabilities are available',()=>{
- assert.equal(shaFile(candidate),expectedCandidate);
+test('accepted V2 snapshot remains pinned and hardened unpromoted candidate has independent SHA',()=>{
+ assert.equal(shaFile(acceptedV2),expectedCandidate);
+ assert.equal(shaFile(candidate),hardenedCandidate);
  const c=spawnSync(process.execPath,[candidate,'capabilities'],{encoding:'utf8',timeout:5000});
  assert.equal(c.status,0,c.stderr);
  const v=JSON.parse(c.stdout);assert.equal(v.contractVersion,2);assert.equal(v.admissionQuotas,true);

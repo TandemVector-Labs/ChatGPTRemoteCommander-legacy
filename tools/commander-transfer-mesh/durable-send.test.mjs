@@ -7,12 +7,24 @@ import crypto from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const cli=fileURLToPath(new URL('./durable-send.mjs',import.meta.url));
+function installedCli(root){
+ const file=path.join(root,'durable-send.mjs');
+ if(!fs.existsSync(file))fs.copyFileSync(cli,file);
+ return file;
+}
+
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-function call(root,...args){const raw=execFileSync(process.execPath,[cli,...args],{encoding:'utf8',timeout:10000,env:{...process.env,COMMANDER_TRANSFER_HOME:root}}).trim();return JSON.parse(raw);}
+function call(root,...args){const raw=execFileSync(process.execPath,[installedCli(root),...args],{encoding:'utf8',timeout:10000,env:{...process.env,COMMANDER_TRANSFER_HOME:root}}).trim();return JSON.parse(raw);}
 async function done(root,peer,id){
  for(let i=0;i<200;i++){
   const r=call(root,'job-status','--peer',peer,'--id',id);
-  if(r.status==='PUBLISHED')return r;
+  if(r.status==='PUBLISHED'){
+   // The Windows supervisor holds directory handles until the child exits.
+   const marker=path.join(root,'jobs',peer,id+'.guard');
+   for(let j=0;j<100&&fs.existsSync(marker);j++)await sleep(60);
+   assert.equal(fs.existsSync(marker),false,'WINDOWS_GUARD_LEASE_NOT_RELEASED');
+   return r;
+  }
   if(r.status==='FAILED'||r.status==='CANCELLED')throw Error(JSON.stringify(r));
   await sleep(60);
  }
@@ -58,7 +70,7 @@ test('durable job stages multi-MiB file without synchronous RPC timeout and publ
   const repaired=await done(root,'Linux','durable-boundary-003');
   assert.equal(repaired.sha256,result.sha256);
   assert.equal(JSON.parse(fs.readFileSync(path.join(partialDest,'manifest.json'),'utf8')).sha256,result.sha256);
- }finally{fs.rmSync(root,{recursive:true,force:true});}
+ }finally{fs.rmSync(root,{recursive:true,force:true,maxRetries:30,retryDelay:100});}
 });
 test('durable enqueue refuses source outside allowlisted root',()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-durable-deny-'));
@@ -68,5 +80,5 @@ test('durable enqueue refuses source outside allowlisted root',()=>{
   const outside=path.join(root,'outside.txt');fs.writeFileSync(outside,'secret');
   assert.throws(()=>call(root,'enqueue','--peer','Linux','--path',outside,'--source-root',allow,'--id','durable-unsafe-001'));
   assert.equal(fs.existsSync(path.join(root,'jobs','Linux','durable-unsafe-001.json')),false);
- }finally{fs.rmSync(root,{recursive:true,force:true});}
+ }finally{fs.rmSync(root,{recursive:true,force:true,maxRetries:30,retryDelay:100});}
 });
