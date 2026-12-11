@@ -11,16 +11,17 @@ import {fileURLToPath} from 'node:url';
 
 const helper=fileURLToPath(new URL('../tools/commander-transfer-mesh/windows-relative-publisher-poc.ps1',import.meta.url));
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
-// Prefer PowerShell 7 from the OS-protected Program Files directory when
-// present; obey its normal execution policy, never request an override.
+// This experimental Windows fixture executes only known, immutable OS paths.
+// Never derive an executable from environment, PATH, a fixture or an RPC input.
+// This QA fixture intentionally supports Windows installed on C: only, and
+// fails closed on other layouts rather than launching an unpinned executable.
+const NATIVE_QA_PS7=String.raw`C:\Program Files\PowerShell\7\pwsh.exe`;
+const NATIVE_QA_PS5=String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`;
 const selectNativeQaShell=()=>{
-  if(process.platform!=='win32')return 'powershell.exe';
-  const pf=process.env.ProgramFiles;
-  if(typeof pf==='string' && path.win32.isAbsolute(pf)){
-    const ps7=path.win32.join(pf,'PowerShell','7','pwsh.exe');
-    if(fs.existsSync(ps7))return ps7;
-  }
-  return 'powershell.exe';
+  if(process.platform!=='win32')throw new Error('WIN_NATIVE_QA_WINDOWS_ONLY');
+  if(fs.existsSync(NATIVE_QA_PS7))return NATIVE_QA_PS7;
+  if(fs.existsSync(NATIVE_QA_PS5))return NATIVE_QA_PS5;
+  throw new Error('WIN_NATIVE_QA_TRUSTED_POWERSHELL_NOT_FOUND');
 };
 
 const run=(root,id,hash,manifest,{recover=false}={})=>spawnSync(selectNativeQaShell(),[
@@ -173,11 +174,8 @@ for (const recover of [false,true]) {
 test('Windows QA chooses installed PowerShell 7 without altering execution policy',
   {skip:process.platform!=='win32'},()=>{
   const selected=selectNativeQaShell();
-  const pf=process.env.ProgramFiles;
-  if(typeof pf==='string'&&path.win32.isAbsolute(pf)){
-    const ps7=path.win32.join(pf,'PowerShell','7','pwsh.exe');
-    if(fs.existsSync(ps7))assert.equal(selected,ps7);
-  }
+  if(fs.existsSync(NATIVE_QA_PS7))assert.equal(selected,NATIVE_QA_PS7);
+  else assert.equal(selected,NATIVE_QA_PS5);
   const probe=spawnSync(selected,['-NoProfile','-NonInteractive','-Command',
     '$PSVersionTable.PSVersion.Major'],{encoding:'utf8',timeout:8000,windowsHide:true});
   assert.equal(probe.error,undefined,String(probe.error||''));
