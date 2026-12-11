@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { boundedCommandTimeout } from './command-timeout.mjs';
 import { synchronousCommandInput } from './retry-guard.mjs';
 import { assertNoCodexDelegatingScript, assertNoCodexExecutable, codexLaunchAuthorized, commanderChildEnv } from './no-codex-policy.mjs';
 import { appendFile, copyFile, mkdir, opendir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -221,8 +222,8 @@ export async function prepareProjectCommand(ctx, input) {
   const args = validateCommandArgs(program, input.args ?? [], cwd, ctx.roots, { fullFilesystem });
   await assertNoCodexDelegatingScript(program, args, cwd, { allowCodex });
   await assertSafeSoftwareInventoryInvocation(program, args, cwd);
-  const requested = Number(input.timeoutMs ?? ctx.config.maxCommandMs);
-  const timeoutMs = Math.max(1000, Math.min(requested, ctx.config.maxCommandMs));
+  const timeoutMs = boundedCommandTimeout(input.timeoutMs, ctx.config.maxCommandMs);
+
   return { file: program, args, cwd, timeoutMs, outputLimit: 262144, fullFilesystem };
 }
 export async function runProjectCommand(ctx, input) {
