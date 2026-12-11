@@ -33,6 +33,26 @@ function harness(config = { enabled: true, hookPath: 'C:\\Program Files\\Coucou\
   return { bridge, calls, children, get attempted() { return attempted; } };
 }
 
+test('production non-Linux Coucou refuses mutable native Hook launch without a pinned runner', () => {
+  for (const [platform, hookPath] of [
+    ['win32', 'C:\\Coucou\\coucou-hook.exe'],
+    ['darwin', '/opt/coucou/coucou-hook']
+  ]) {
+    const bridge = createCoucouBridge(
+      { enabled: true, hookPath, hookSha256: TRUSTED_TEST_SHA },
+      { platform, fileExists: () => true, verifyHook: () => true }
+    );
+    assert.equal(bridge.status().enabled, true);
+    assert.equal(bridge.status().ready, false, platform);
+    assert.equal(bridge.emitTool('workflow_run_start'), false, platform);
+  }
+});
+
+test('unlisted inherited object properties never become Coucou events', () => {
+  for (const name of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+    assert.equal(createCoucouEvent(name, false, 'session'), null, name);
+  }
+});
 test('default is DISABLED; no subprocess, messages or network activity', () => {
   const x = harness({});
   assert.equal(x.bridge.status().enabled, false);

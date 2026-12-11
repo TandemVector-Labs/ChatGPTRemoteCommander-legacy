@@ -3,7 +3,7 @@
 State: development/verification candidate. OFF by default. This is source-only; enabling Coucou requires separate owner opt-in, exact Hook SHA and native acceptance. The current Core/Browser stable installations remain unchanged.
 
 ## Goal and added features
-- Read-only floating Coucou pill for Commander workflow and operation lifecycle on Windows/Linux.
+- Read-only floating Coucou pill for Commander workflow and operation lifecycle; source target is Windows/Linux, but the native Windows/macOS Hook launcher is currently blocked until an immutable owner-pinned executable runner has passed host review. Native Linux canary remains available through the verified anonymous FD.
 - Labels for accepted creation, run start, checkpoint, progress, wait-for-review, resolution, and failure.
 - No Commander native Browser replacement, no authentication or permission delegations, and no true ChatGPT reply receipt.
 - Status appears in Commander system_status.coucouBridge; relayProcessExitedZero only reports a local relay subprocess outcome.

@@ -150,7 +150,7 @@ function safeEnvironment(env) {
  * prompts, file contents, credentials, and tool responses are never included.
  */
 export function createCoucouEvent(toolName, failed = false, sessionId = '') {
-  const route = EVENTS[toolName];
+  const route = Object.hasOwn(EVENTS, toolName) ? EVENTS[toolName] : null;
   if (!route || typeof sessionId !== 'string' || !sessionId) return null;
   const kind = failed
     ? (route.event === 'Stop' ? 'StopFailure' : 'PostToolUseFailure')
@@ -175,20 +175,26 @@ export function createCoucouBridge(config = {}, dependencies = {}) {
   const env = dependencies.env ?? process.env;
   const fileExists = dependencies.fileExists ?? existsSync;
   const verifyHook = dependencies.verifyHook ?? verifyCoucouHook;
-  const spawn = dependencies.spawn ?? nodeSpawn;
+  const injectedSpawn = typeof dependencies.spawn === 'function' ? dependencies.spawn : null;
   const randomUUID = dependencies.randomUUID ?? nodeRandomUUID;
   const enabled = config?.enabled === true;
   const nativePath = platform === 'win32' ? path.win32 : path.posix;
   const hookPath = typeof config?.hookPath === 'string' ? config.hookPath : '';
   const hookSha256 = typeof config?.hookSha256 === 'string' ? config.hookSha256.toLowerCase() : '';
   const validPath = platform === 'win32' || platform === 'linux' || platform === 'darwin';
+  // Native Windows/macOS launch by mutable pathname is not yet accepted.
+  // Production executes only the anonymous, byte-verified Linux FD.
+  // An injected spawn is reserved for trusted test doubles, never config.
+  const nativePinnedLinux = platform === 'linux' && process.platform === 'linux'
+    && dependencies.spawn === undefined && dependencies.verifyHook === undefined;
+  const launchSupported = nativePinnedLinux || injectedSpawn !== null;
   const expectedName = platform === 'win32' ? 'coucou-hook.exe' : 'coucou-hook';
   const pathIsSafe = validPath && hookPath.length > 0 && hookPath.length <= 1024
     && !/[\x00-\x1f]/.test(hookPath)
     && nativePath.isAbsolute(hookPath)
     && nativePath.basename(hookPath).toLowerCase() === expectedName;
   const ready = () => {
-    if (!enabled || !pathIsSafe || !/^[a-f0-9]{64}$/.test(hookSha256)) return false;
+    if (!launchSupported || !enabled || !pathIsSafe || !/^[a-f0-9]{64}$/.test(hookSha256)) return false;
     try { return fileExists(hookPath) === true && verifyHook(hookPath, hookSha256) === true; }
     catch { return false; }
   };
@@ -225,11 +231,10 @@ export function createCoucouBridge(config = {}, dependencies = {}) {
       };
       // Production on native Linux uses an inode-pinned exec. Explicit
       // trusted test doubles keep their existing simulation contract.
-      const nativeLinux = platform === 'linux' && process.platform === 'linux'
-        && dependencies.spawn === undefined && dependencies.verifyHook === undefined;
-      child = nativeLinux
+      if (!launchSupported) { settle(-1); return false; }
+      child = nativePinnedLinux
         ? spawnPinnedCoucouHookLinux(hookPath, hookSha256, args, options)
-        : spawn(hookPath, args, options);
+        : injectedSpawn(hookPath, args, options);
       if (!child) { settle(-1); return false; }
       child.once('error', () => settle(-1));
       child.once('close', (code) => settle(code));
