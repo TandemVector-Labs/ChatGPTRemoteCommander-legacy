@@ -2,20 +2,44 @@
 // No browser/cookie access, no permissions, no commands, no project text.
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash, randomUUID as nodeRandomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, openSync, fstatSync, readSync, closeSync, constants } from 'node:fs';
 import path from 'node:path';
 
 export const COUCOU_AGENT = 'remote-commander';
 
-// Validate exact owner-approved local Hook bytes, rejecting symlinks and nonregular files.
-// No executable is ever launched on an unverified path.
+// Verify a bounded regular-file snapshot, not an unchecked second path lookup.
+// The later spawn is still path-based: owner-controlled ancestry is required.
 export function verifyCoucouHook(hookPath, expectedSha256) {
   if (!/^[a-f0-9]{64}$/.test(expectedSha256 ?? '')) return false;
+  const maxBytes = 20 * 1024 * 1024;
+  const valid = st => st.isFile() && !st.isSymbolicLink()
+    && st.nlink === 1 && st.size >= 1 && st.size <= maxBytes;
+  const same = (a, b) => valid(a) && valid(b) && a.dev === b.dev
+    && a.ino === b.ino && a.size === b.size
+    && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+  let fd;
   try {
-    const st = lstatSync(hookPath);
-    if (!st.isFile() || st.isSymbolicLink() || st.size < 1 || st.size > 20 * 1024 * 1024) return false;
-    return createHash('sha256').update(readFileSync(hookPath)).digest('hex') === expectedSha256;
+    const before = lstatSync(hookPath);
+    if (!valid(before)) return false;
+    const flags = constants.O_RDONLY | (process.platform === 'win32' ? 0
+      : ((constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)));
+    fd = openSync(hookPath, flags);
+    const opened = fstatSync(fd);
+    if (!same(before, opened)) return false;
+    const hash = createHash('sha256');
+    const buffer = Buffer.alloc(64 * 1024);
+    let remaining = opened.size;
+    while (remaining > 0) {
+      const count = readSync(fd, buffer, 0, Math.min(remaining, buffer.length), null);
+      if (count === 0) return false;
+      hash.update(buffer.subarray(0, count));
+      remaining -= count;
+    }
+    if (readSync(fd, buffer, 0, 1, null) !== 0) return false;
+    return same(opened, fstatSync(fd)) && same(opened, lstatSync(hookPath))
+      && hash.digest('hex') === expectedSha256;
   } catch { return false; }
+  finally { if (fd !== undefined) { try { closeSync(fd); } catch {} } }
 }
 
 const EVENTS = Object.freeze({

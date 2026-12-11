@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createCoucouBridge, createCoucouEvent, verifyCoucouHook, COUCOU_AGENT } from '../src/coucou-bridge.mjs';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, linkSync } from 'node:fs';
 import os from 'node:os';
 // node:path is imported by the existing extension-manifest test below.
 const TRUSTED_TEST_SHA = 'a'.repeat(64);
@@ -76,6 +76,22 @@ test('real SHA verification accepts only regular unchanged file content', () => 
     const sha=createHash('sha256').update('fixture only; not executable').digest('hex');
     assert.equal(verifyCoucouHook(hook,sha),true);
     writeFileSync(hook,'modified content');
+    assert.equal(verifyCoucouHook(hook,sha),false);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('pinned hook must not have an additional hard-link alias', (t) => {
+  const dir=mkdtempSync(path.join(os.tmpdir(),'rc-coucou-hardlink-'));
+  try {
+    const hook=path.join(dir,'coucou-hook');
+    writeFileSync(hook,'non-executable fixture');
+    const sha=createHash('sha256').update('non-executable fixture').digest('hex');
+    assert.equal(verifyCoucouHook(hook,sha),true);
+    try { linkSync(hook,path.join(dir,'alias')); }
+    catch (error) {
+      if (['EPERM','ENOTSUP','EACCES','ENOSYS'].includes(error.code)) { t.skip('hard links unavailable'); return; }
+      throw error;
+    }
     assert.equal(verifyCoucouHook(hook,sha),false);
   } finally { rmSync(dir,{recursive:true,force:true}); }
 });
