@@ -1,0 +1,781 @@
+{
+  "schema": "rc-unified-installer-v1",
+  "product": "ChatGPTRemoteCommander",
+  "sourceTrain": "0.12",
+  "platforms": {
+    "windows": {
+      "architecture": [
+        "x64",
+        "arm64"
+      ],
+      "runtime": "node",
+      "nativeService": "Windows owner-session"
+    },
+    "linux": {
+      "architecture": [
+        "x64",
+        "arm64"
+      ],
+      "runtime": "node",
+      "nativeService": "systemd --user"
+    }
+  },
+  "commonActions": [
+    "package",
+    "verify",
+    "install",
+    "upgrade",
+    "rollback",
+    "status"
+  ],
+  "commonComponents": [
+    "core",
+    "browser-commander",
+    "control-center",
+    "transfer-mesh",
+    "workflow-project-engine",
+    "local-ai-workers",
+    "gui-same-owner",
+    "multi-user-access",
+    "updater-installer"
+  ],
+  "profile": {
+    "technicalIdentityImmutable": true,
+    "ownerDisplayNameEditable": true,
+    "independentAccountTunnel": true,
+    "fullPowerIsNotOsElevation": true
+  },
+  "presentation": {
+    "commonSections": [
+      "Overview",
+      "Profiles",
+      "Permissions",
+      "Operations",
+      "Browser",
+      "Notion",
+      "Add-ons"
+    ],
+    "commonFields": [
+      "Display name",
+      "Profile ID",
+      "Version",
+      "Access",
+      "MCP port"
+    ],
+    "crossOsVisualParityAccepted": false
+  },
+  "releaseAdmission": {
+    "devPackagesQaOnly": true,
+    "nativeOsConsentSeparate": true,
+    "chatgptAccountBindingSeparate": true,
+    "stablePublished": false
+  },
+  "requiredSourceFiles": [
+    "package.json",
+    "install.ps1",
+    "install.sh",
+    "auto-update-windows.ps1",
+    "auto-update-linux.sh",
+    "setup-wizard.ps1",
+    "setup-wizard.sh",
+    "src/server-v0.3.mjs",
+    "src/private-core-runtime.mjs",
+    "src/owner-native-host-lease-bootstrap.mjs",
+    "src/host-global-operation-lease.mjs",
+    "tools/native-root-operation-supervisor.mjs",
+    "src/windows-host-global-lease-acl.mjs",
+    "src/stable-router.mjs",
+    "src/browser-tools.mjs",
+    "src/workflow-tools.mjs",
+    "src/transfer-tools.mjs",
+    "src/gui-contract.mjs",
+    "src/profile-identity-registry.mjs",
+    "src/profile-reconfigure.mjs",
+    "src/profile-instances.mjs",
+    "src/capability-profile.mjs",
+    "tools/reconfigure-profile-instance.mjs",
+    "desktop/RemoteCommanderDashboard/Program.cs",
+    "desktop/linux-control-center/dashboard_ui.py",
+    "desktop/profile-display-names.ps1",
+    "desktop/profile-manager-windows.ps1",
+    "installer/RemoteCommander.iss",
+    "tools/universal-install/native-cli.mjs",
+    "tools/universal-install/native-owner-service-launcher-windows.ps1",
+    "tools/universal-install/native-owner-service-register-windows.ps1",
+    "tools/universal-install/native-owner-canary-profile-windows.mjs",
+    "tools/universal-install/native-production-windows.mjs",
+    "tools/universal-install/native-activation-readiness.mjs",
+    "tools/universal-install/native-activation-witness-windows.mjs",
+    "tools/universal-install/native-transaction.mjs",
+    "tools/universal-install/native-os-adapters.mjs",
+    "tools/universal-install/native-journal.mjs",
+    "tools/universal-install/native-manifest.mjs",
+    "packaging/unified/owner-pinned-provenance.mjs",
+    "packaging/unified/migration-preflight.mjs",
+    "packaging/unified/package.json",
+    "packaging/unified/owner-dpapi-profile-recovery.ps1",
+    "packaging/unified/owner-systemd-creds-profile-recovery.sh",
+    "installer/universal-install-contract.json",
+    "installer/products.json",
+    "tools/universal-install/dependency-plan.mjs",
+    "tools/tunnel-client-pin.json",
+    "tools/cua-driver-pin.json",
+    "src/linux-private-tunnel-owner-pin.mjs",
+    "src/linux-native-owner-witness-paths.mjs",
+    "src/linux-native-tunnel-broker-client.mjs",
+    "src/native-owner-session-provider-linux.mjs",
+    "src/owner-worker-signer-client-linux.mjs",
+    "src/owner-worker-key-evidence-linux.mjs",
+    "src/rc012-owner-enrolled-no-grant-bootstrap-linux.mjs",
+    "src/rc012-owner-native-scoped-canary-bootstrap-linux.mjs",
+    "tools/linux-native-tunnel-observer-broker.mjs",
+    "tools/linux-native-tunnel-observer-broker-core.mjs",
+    "tools/v012-native-worker-registration-signer-linux.mjs",
+    "tools/provision-owner-worker-key-linux.mjs",
+    "tools/universal-install/native-activation-witness.mjs",
+    "src/file-write-guard.mjs",
+    "src/workflow-store.mjs",
+    "src/native-worker-key-provider-linux.mjs",
+    "src/native-tunnel-supervisor-linux.mjs",
+    "src/process-containment.mjs"
+  ],
+  "nativeCandidateRoot": "packaging/unified",
+  "qaTransactionHelper": "tools/universal-install/engine.mjs",
+  "requiredEmbeddedCoreFiles": [
+    "package.json",
+    "config.json",
+    "src/server-v0.3.mjs",
+    "src/private-core-runtime.mjs",
+    "src/owner-native-host-lease-bootstrap.mjs",
+    "src/host-global-operation-lease.mjs",
+    "tools/native-root-operation-supervisor.mjs",
+    "src/windows-host-global-lease-acl.mjs",
+    "src/stable-router.mjs",
+    "src/browser-tools.mjs",
+    "src/workflow-tools.mjs",
+    "src/transfer-tools.mjs",
+    "src/gui-contract.mjs",
+    "src/profile-identity-registry.mjs",
+    "src/profile-reconfigure.mjs",
+    "src/profile-instances.mjs",
+    "src/capability-profile.mjs",
+    "tools/reconfigure-profile-instance.mjs",
+    "tools/universal-install/native-cli.mjs",
+    "tools/universal-install/native-owner-service-launcher-windows.ps1",
+    "tools/universal-install/native-owner-service-register-windows.ps1",
+    "tools/universal-install/native-owner-canary-profile-windows.mjs",
+    "tools/universal-install/native-production-windows.mjs",
+    "tools/universal-install/native-activation-readiness.mjs",
+    "tools/universal-install/native-activation-witness-windows.mjs",
+    "tools/universal-install/native-transaction.mjs",
+    "tools/universal-install/native-os-adapters.mjs",
+    "tools/universal-install/native-journal.mjs",
+    "tools/universal-install/native-manifest.mjs",
+    "packaging/unified/owner-pinned-provenance.mjs",
+    "packaging/unified/migration-preflight.mjs",
+    "packaging/unified/package.json",
+    "packaging/unified/owner-dpapi-profile-recovery.ps1",
+    "packaging/unified/owner-systemd-creds-profile-recovery.sh",
+    "installer/universal-install-contract.json",
+    "installer/products.json",
+    "tools/universal-install/dependency-plan.mjs",
+    "tools/tunnel-client-pin.json",
+    "tools/cua-driver-pin.json",
+    "src/linux-private-tunnel-owner-pin.mjs",
+    "src/linux-native-owner-witness-paths.mjs",
+    "src/linux-native-tunnel-broker-client.mjs",
+    "src/native-owner-session-provider-linux.mjs",
+    "src/owner-worker-signer-client-linux.mjs",
+    "src/owner-worker-key-evidence-linux.mjs",
+    "src/rc012-owner-enrolled-no-grant-bootstrap-linux.mjs",
+    "src/rc012-owner-native-scoped-canary-bootstrap-linux.mjs",
+    "tools/linux-native-tunnel-observer-broker.mjs",
+    "tools/linux-native-tunnel-observer-broker-core.mjs",
+    "tools/v012-native-worker-registration-signer-linux.mjs",
+    "tools/provision-owner-worker-key-linux.mjs",
+    "tools/universal-install/native-activation-witness.mjs",
+    "src/file-write-guard.mjs",
+    "src/workflow-store.mjs",
+    "src/native-worker-key-provider-linux.mjs",
+    "src/native-tunnel-supervisor-linux.mjs",
+    "src/process-containment.mjs"
+  ],
+  "nativeTransactionalEngine": {
+    "schema": "rc-universal-native-transaction-v1",
+    "entrypoint": "tools/universal-install/native-cli.mjs",
+    "commonCoordinator": "tools/universal-install/native-transaction.mjs",
+    "journal": "tools/universal-install/native-journal.mjs",
+    "osAdapter": "tools/universal-install/native-os-adapters.mjs",
+    "commonStages": [
+      "inspect-package",
+      "inspect-baseline",
+      "plan",
+      "owner-approval",
+      "exclusive-lock",
+      "native-effect",
+      "verify-runtime-identity",
+      "commit-or-rollback",
+      "reconcile-uncertain-result"
+    ],
+    "supportedPackageFamilies": {
+      "windows": "NSIS user-local same appId",
+      "linux": "DEB single dpkg identity"
+    },
+    "ownerIndependentProvenanceRequired": true,
+    "machineFullAccessGranted": false,
+    "coreCutoverAllowed": false,
+    "freshInstallAndFleetPromotionAccepted": false,
+    "manifestGenerator": "tools/universal-install/native-manifest.mjs",
+    "policyProof": "test/universal-native-cli-policy.test.mjs",
+    "initialInstallMode": "--fresh (explicit clean host only; OS-native uninstall fallback)",
+    "initialInstallIsLiveOwnerHostAccepted": false,
+    "rollbackAfterFirstInstall": "native DEB remove/NSIS uninstall with exact baseline readback",
+    "authority": "sole native effect coordinator, with OS-specific package adapter",
+    "packagingGate": "packaging/unified/prepare.mjs",
+    "provenanceModule": "packaging/unified/owner-pinned-provenance.mjs",
+    "initialInstallNeedsHistoricalPackage": false,
+    "initialInstallManifestSchema": 2,
+    "initialInstallRollbackTarget": "NATIVE_ABSENCE_AFTER_OS_UNINSTALL_AND_VERIFY",
+    "hostedNativeEffectProof": "test/universal-native-coordinator-hosted.mjs",
+    "hostedNativeEffectScope": "disposable GitHub runners only; no owner J01/Worker or production Core cutover"
+  },
+  "nativeInstallAuthority": "tools/universal-install/native-cli.mjs",
+  "dependencyManagement": {
+    "schema": "rc-native-dependency-plan-v1",
+    "policy": "latest-compatible-qualified",
+    "scope": "declared-direct-prerequisites",
+    "effectsAuthority": "tools/universal-install/native-cli.mjs",
+    "planner": "tools/universal-install/dependency-plan.mjs",
+    "planAction": "--dependency-plan",
+    "automaticOsUpgrade": false,
+    "liveEffectAccepted": false,
+    "completeDependencyClosureAccepted": false,
+    "linuxNodeVersion": "26.14.0",
+    "linuxPackages": [
+      {
+        "id": "os-libc6",
+        "package": "libc6",
+        "minimum": "2.31",
+        "requires": [],
+        "required": true
+      },
+      {
+        "id": "os-ca-certificates",
+        "package": "ca-certificates",
+        "requires": [],
+        "required": true
+      },
+      {
+        "id": "os-gpgv",
+        "package": "gpgv",
+        "requires": [
+          "os-libc6"
+        ],
+        "required": true
+      },
+      {
+        "id": "os-curl",
+        "package": "curl",
+        "minimum": "7.68",
+        "requires": [
+          "os-libc6",
+          "os-ca-certificates"
+        ],
+        "required": true
+      },
+      {
+        "id": "os-python3",
+        "package": "python3",
+        "requires": [
+          "os-libc6"
+        ],
+        "required": false
+      },
+      {
+        "id": "os-python3-pil",
+        "package": "python3-pil",
+        "requires": [
+          "os-python3"
+        ],
+        "required": false
+      },
+      {
+        "id": "os-python3-gi",
+        "package": "python3-gi",
+        "requires": [
+          "os-python3"
+        ],
+        "required": false
+      },
+      {
+        "id": "os-gir-gdkpixbuf",
+        "package": "gir1.2-gdkpixbuf-2.0",
+        "requires": [
+          "os-python3-gi"
+        ],
+        "required": false
+      },
+      {
+        "id": "os-xdotool",
+        "package": "xdotool",
+        "requires": [
+          "os-libc6"
+        ],
+        "required": false
+      },
+      {
+        "id": "os-x11-utils",
+        "package": "x11-utils",
+        "requires": [
+          "os-libc6"
+        ],
+        "required": false
+      },
+      {
+        "id": "os-libx11",
+        "package": "libx11-6",
+        "requires": [
+          "os-libc6"
+        ],
+        "required": false
+      },
+      {
+        "id": "os-libxi",
+        "package": "libxi6",
+        "requires": [
+          "os-libx11"
+        ],
+        "required": false
+      },
+      {
+        "id": "os-libxkbcommon",
+        "package": "libxkbcommon0",
+        "requires": [
+          "os-libc6"
+        ],
+        "required": false
+      },
+      {
+        "id": "os-git",
+        "package": "git",
+        "requires": [
+          "os-libc6",
+          "os-ca-certificates"
+        ],
+        "required": false
+      },
+      {
+        "id": "os-tar",
+        "package": "tar",
+        "requires": [
+          "os-libc6"
+        ],
+        "required": false
+      },
+      {
+        "id": "os-unzip",
+        "package": "unzip",
+        "requires": [
+          "os-libc6"
+        ],
+        "required": false
+      },
+      {
+        "id": "os-xz",
+        "package": "xz-utils",
+        "requires": [
+          "os-libc6"
+        ],
+        "required": false
+      },
+      {
+        "id": "os-openssl",
+        "package": "openssl",
+        "requires": [
+          "os-libc6",
+          "os-ca-certificates"
+        ],
+        "required": false
+      },
+      {
+        "id": "os-nodejs",
+        "package": "nodejs",
+        "requires": [
+          "os-libc6",
+          "os-ca-certificates"
+        ],
+        "required": false,
+        "minimum": "22.23.4"
+      }
+    ],
+    "componentRequires": {
+      "core": [
+        "core-runtime"
+      ],
+      "browser-commander": [
+        "core",
+        "browser-runtime"
+      ],
+      "control-center": [
+        "core",
+        "electron-runtime"
+      ],
+      "transfer-mesh": [
+        "core",
+        "syncthing"
+      ],
+      "workflow-project-engine": [
+        "core"
+      ],
+      "local-ai-workers": [
+        "core",
+        "local-ai-runtime"
+      ],
+      "gui-same-owner": [
+        "core",
+        "cua-driver"
+      ],
+      "multi-user-access": [
+        "core"
+      ],
+      "updater-installer": [
+        "core"
+      ]
+    },
+    "sharedInfrastructurePolicy": {
+      "scope": "system-wide",
+      "target": "latest-compatible-qualified",
+      "refreshTrustedCatalogBeforeApply": true,
+      "verifyMachineScopeAfterApply": true,
+      "unrelatedOsUpgrade": false,
+      "allowDowngrade": false,
+      "requiresNativeConsent": true,
+      "managedRuntimeScope": "package-private",
+      "actualEffectsAccepted": false
+    },
+    "linuxSystemInfrastructure": [
+      "os-git",
+      "os-tar",
+      "os-unzip",
+      "os-xz",
+      "os-openssl",
+      "os-python3",
+      "os-nodejs",
+      "os-npm"
+    ],
+    "windowsSystemInfrastructure": [
+      "os-git",
+      "os-pwsh7",
+      "os-nodejs",
+      "os-npm"
+    ],
+    "requiredSoftware": [
+      {
+        "name": "Node.js",
+        "id": "os-nodejs",
+        "provider": "nodejs",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "npm",
+        "id": "os-npm",
+        "provider": "nodejs",
+        "requires": [
+          "os-nodejs"
+        ],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "npx",
+        "id": "os-npx",
+        "provider": "nodejs",
+        "requires": [
+          "os-npm"
+        ],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "Git",
+        "id": "os-git",
+        "provider": "git",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "PowerShell",
+        "id": "os-pwsh7",
+        "provider": "powershell",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "Python",
+        "id": "os-python3",
+        "provider": "python",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "Python venv",
+        "id": "os-python-venv",
+        "provider": "python",
+        "requires": [
+          "os-python3"
+        ],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "GitHub CLI (gh)",
+        "id": "os-gh",
+        "provider": "github-cli",
+        "requires": [
+          "os-git"
+        ],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "ripgrep (rg)",
+        "id": "os-rg",
+        "provider": "ripgrep",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "uv",
+        "id": "os-uv",
+        "provider": "astral-uv",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "uvx",
+        "id": "os-uvx",
+        "provider": "astral-uv",
+        "requires": [
+          "os-uv"
+        ],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "OpenAI Tunnel Client",
+        "id": "os-tunnel-client",
+        "provider": "openai-tunnel-bundle",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "Cloudflared",
+        "id": "os-cloudflared",
+        "provider": "openai-tunnel-bundle",
+        "requires": [
+          "os-tunnel-client"
+        ],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "Syncthing",
+        "id": "syncthing",
+        "provider": "syncthing",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "Cua Driver",
+        "id": "os-cua-driver",
+        "provider": "cua-driver",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "Beszel",
+        "id": "os-beszel",
+        "provider": "beszel-hub",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "Beszel Agent",
+        "id": "os-beszel-agent",
+        "provider": "beszel-agent",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "llama.cpp",
+        "id": "os-llama-cpp",
+        "provider": "llama-cpp",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "llama-server",
+        "id": "os-llama-server",
+        "provider": "llama-cpp",
+        "requires": [
+          "os-llama-cpp"
+        ],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "llama-cli",
+        "id": "os-llama-cli",
+        "provider": "llama-cpp",
+        "requires": [
+          "os-llama-cpp"
+        ],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "Tailscale",
+        "id": "os-tailscale",
+        "provider": "tailscale",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": ".NET SDK",
+        "id": "os-dotnet-sdk",
+        "provider": "dotnet",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": ".NET Runtime",
+        "id": "os-dotnet-runtime",
+        "provider": "dotnet",
+        "requires": [
+          "os-dotnet-sdk"
+        ],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": ".NET Desktop Runtime",
+        "id": "os-dotnet-desktop",
+        "provider": "dotnet",
+        "requires": [
+          "os-dotnet-sdk"
+        ],
+        "platforms": [
+          "windows"
+        ]
+      },
+      {
+        "name": "ASP.NET Core Runtime",
+        "id": "os-aspnet-runtime",
+        "provider": "dotnet",
+        "requires": [
+          "os-dotnet-sdk",
+          "os-dotnet-runtime"
+        ],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "Ollama",
+        "id": "os-ollama",
+        "provider": "ollama",
+        "requires": [],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "Codex CLI",
+        "id": "os-codex",
+        "provider": "codex-cli",
+        "requires": [
+          "os-nodejs",
+          "os-npm"
+        ],
+        "platforms": [
+          "linux",
+          "windows"
+        ]
+      }
+    ],
+    "requiredSoftwarePolicy": {
+      "scope": "system-wide",
+      "target": "latest-compatible-qualified",
+      "deduplicateProviderEffects": true,
+      "allApplicableCapabilitiesRequired": true,
+      "activationSeparate": true,
+      "platformExceptions": {
+        "os-dotnet-desktop": "WINDOWS_ONLY_FRAMEWORK"
+      },
+      "inventoryAndEffectsAccepted": false
+    }
+  }
+}

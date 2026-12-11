@@ -1,19 +1,25 @@
+import {readPinnedPowerFile} from './pinned-power-file-read.mjs';
+import { createSearchMatcher } from './bounded-search-regex.mjs';
 import os from 'node:os';
+import {assertAllowedShellCommand} from './blocked-shell-policy.mjs';
+import {boundedCommandTimeout} from './command-timeout-limits.mjs';
 import { synchronousCommandInput } from './retry-guard.mjs';
+import { effectivePowerMode } from './effective-power-mode.mjs';
 import { assertNoCodexCommand, assertNoCodexShellDelegation, codexLaunchAuthorized, commanderChildEnv } from './no-codex-policy.mjs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
-  appendFile, copyFile, cp, lstat, mkdir, opendir, readFile, readdir,
+  appendFile, cp, lstat, mkdir, opendir, readFile, readdir,
   realpath, rename, rm, stat, writeFile
 } from 'node:fs/promises';
-import { isWithin } from './security-v0.3.mjs';
+import { isWithin, isWithinCanonical } from './security-v0.3.mjs';
 import { withPathLocks } from './locks.mjs';
 import { guardFileWrite } from './file-write-guard.mjs';
 import { IS_WINDOWS, defaultBackupRoot, expandPathValue, shellName, shellSpec, spawnShell, terminateProcessTree } from './platform.mjs';
 import { assertEnumerationScope, boundedSearchVisitLimit } from './filesystem-enumeration-guard.mjs';
 import { refreshCodexPluginCache } from './codex-maintenance.mjs';
+import { runContainedProjectCommand } from './process-containment.mjs';
 
 const terminals = new Map();
 let terminalCounter = 1;
@@ -26,8 +32,9 @@ function expandEnv(value) {
 }
 
 function power(ctx) {
-  if (ctx.config.powerMode?.enabled !== true) throw new Error('Power Mode is disabled');
-  return ctx.config.powerMode;
+  const scope = effectivePowerMode(ctx.config, { accessStatus: ctx.accessStatus });
+  if (scope.enabled !== true) throw new Error('Power Mode is disabled');
+  return scope;
 }
 
 function lexicalTarget(ctx, userPath, base = ctx.roots[0]) {
@@ -56,7 +63,7 @@ async function nearestExistingAncestor(candidate) {
 export async function resolveExistingTarget(ctx, userPath, base = ctx.roots[0]) {
   const candidate = lexicalTarget(ctx, userPath, base);
   const resolved = await realpath(candidate);
-  if (power(ctx).fullFilesystem !== true && !isWithin(resolved, ctx.roots)) {
+  if (power(ctx).fullFilesystem !== true && !isWithinCanonical(resolved, ctx.roots)) {
     throw new Error('resolved path escapes allowed roots');
   }
   return resolved;
@@ -68,7 +75,7 @@ export async function resolveWritableTarget(ctx, userPath, base = ctx.roots[0]) 
     const info = await lstat(candidate);
     if (info.isSymbolicLink()) throw new Error('symbolic-link writes are not allowed');
     const resolved = await realpath(candidate);
-    if (power(ctx).fullFilesystem !== true && !isWithin(resolved, ctx.roots)) {
+    if (power(ctx).fullFilesystem !== true && !isWithinCanonical(resolved, ctx.roots)) {
       throw new Error('resolved path escapes allowed roots');
     }
     return resolved;
@@ -78,7 +85,7 @@ export async function resolveWritableTarget(ctx, userPath, base = ctx.roots[0]) 
 
   const parentCandidate = path.dirname(candidate);
   const { ancestor, suffix } = await nearestExistingAncestor(parentCandidate);
-  if (power(ctx).fullFilesystem !== true && !isWithin(ancestor, ctx.roots)) {
+  if (power(ctx).fullFilesystem !== true && !isWithinCanonical(ancestor, ctx.roots)) {
     throw new Error('parent path escapes allowed roots');
   }
 
@@ -171,9 +178,9 @@ async function backupExisting(ctx, target) {
       await cp(target, destination, { recursive: true, force: false });
       return destination;
     }
-    await copyFile(target, destination);
-    const source = await readFile(target);
-    const copy = await readFile(destination);
+    const source = await readPinnedPowerFile(target, info.size, { expectedStat: info });
+    await writeFile(destination, source, { flag: 'wx', mode: info.mode & 0o777 });
+    const copy = await readPinnedPowerFile(destination, source.length);
     if (source.length !== copy.length || digest(source) !== digest(copy)) {
       await rm(path.dirname(destination), { recursive: true, force: true });
       throw new Error('BACKUP_VERIFICATION_FAILED');
@@ -236,20 +243,30 @@ function checkShell(ctx, command) {
   if (cfg.allowShell !== true) throw new Error('shell execution is disabled');
   if (typeof command !== 'string' || command.trim().length === 0) throw new Error('command is required');
   assertNoDirectLinuxGuiMutation(command);
-  for (const raw of cfg.blockedShellPatterns || []) {
-    const pattern = new RegExp(raw, 'i');
-    if (pattern.test(command)) throw new Error(`command blocked by policy: ${raw}`);
-  }
-  return command;
+  return assertAllowedShellCommand(command,cfg.blockedShellPatterns ?? []);
 }
-async function capture(command, cwd, timeoutMs, outputLimit, { allowCodex = false } = {}) {
-  const child = spawnShell(command, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: commanderChildEnv(cwd, process.env, { allowCodex }) });
+async function capture(command, cwd, timeoutMs, outputLimit, {
+  allowCodex = false, workflowOperation = null, file = null, args = null
+} = {}) {
+  const env = commanderChildEnv(cwd, process.env, { allowCodex });
+  if (workflowOperation) {
+    if (!file || !Array.isArray(args)) throw Object.assign(new Error('PROCESS_CONTAINMENT_COMMAND_SPEC_REQUIRED'), {
+      workflowCode:'PROCESS_CONTAINMENT_COMMAND_SPEC_REQUIRED'
+    });
+    return runContainedProjectCommand({
+      program:file, args, cwd, timeoutMs, outputLimit, env, binding:workflowOperation
+    });
+  }
+  const child = spawnShell(command, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env });
   let stdout = '';
   let stderr = '';
   let timedOut = false;
   child.stdout.on('data', (chunk) => { if (stdout.length < outputLimit) stdout += chunk.toString('utf8'); });
   child.stderr.on('data', (chunk) => { if (stderr.length < outputLimit) stderr += chunk.toString('utf8'); });
-  const timer = setTimeout(() => { timedOut = true; terminateProcessTree(child.pid, { signal: 'SIGKILL' }); }, timeoutMs);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    terminateProcessTree(child.pid, { signal: 'SIGKILL' });
+  }, timeoutMs);
   const outcome = await new Promise((resolve, reject) => {
     child.once('error', reject);
     child.once('close', (code, signal) => resolve({ code, signal }));
@@ -299,11 +316,8 @@ export async function fileInfo(ctx, input) {
 
 export async function readAnyFile(ctx, input) {
   const target = await resolveExistingTarget(ctx, input.path);
-  const info = await stat(target);
-  if (!info.isFile()) throw new Error('path is not a file');
   const configuredMax = Number(power(ctx).maxFileBytes ?? 8 * 1024 * 1024);
-  if (info.size > configuredMax) throw new Error(`file exceeds Power Mode maxFileBytes (${configuredMax})`);
-  const buffer = await readFile(target);
+  const buffer = await readPinnedPowerFile(target,configuredMax);
   const paging = input.offset !== undefined || input.maxBytes !== undefined;
   const inlineMax = 512 * 1024;
   if (!paging && buffer.length > inlineMax) {
@@ -517,20 +531,19 @@ async function walkSearch(root, current, input, results, depth) {
     input.visitedEntries += 1;
     const full = path.join(current, entry.name);
     const rel = path.relative(root, full);
-    const nameHit = input.matcher.test(entry.name) || input.matcher.test(rel);
+    const nameHit = (await input.matcher.test(entry.name)) || (await input.matcher.test(rel));
     if (nameHit) results.push({ path: full, relativePath: rel, type: entry.isDirectory() ? 'directory' : 'file', match: 'name' });
     if (entry.isFile() && input.searchContent && results.length < input.maxResults) {
       try {
-        const info = await stat(full);
-        if (info.size <= input.maxContentBytes) {
-          const buffer = await readFile(full);
-          if (!buffer.includes(0)) {
-            const text = buffer.toString('utf8');
-            input.matcher.lastIndex = 0;
-            if (input.matcher.test(text)) results.push({ path: full, relativePath: rel, type: 'file', match: 'content' });
-          }
+        const buffer = await readPinnedPowerFile(full, Math.floor(input.maxContentBytes));
+        if (!buffer.includes(0)) {
+          const text = buffer.toString('utf8');
+          if (await input.matcher.test(text)) results.push({ path: full, relativePath: rel, type: 'file', match: 'content' });
         }
-      } catch { /* unreadable files are skipped */ }
+      } catch (error) {
+        if (typeof error?.code === 'string' && error.code.startsWith('SEARCH_REGEX_')) throw error;
+        // Unreadable files are skipped; matcher timeouts always propagate.
+      }
     }
     if (entry.isDirectory() && depth > 0) await walkSearch(root, full, input, results, depth - 1);
   }
@@ -541,8 +554,9 @@ export async function searchFiles(ctx, input) {
   const depth = Math.max(0, Math.min(Number(input.depth ?? 6), 32));
   assertEnumerationScope({ target: root, depth, operation: 'search_files' });
   const pattern = String(input.pattern ?? '');
-  const flags = input.ignoreCase === false ? 'g' : 'gi';
-  const matcher = input.regex === true ? new RegExp(pattern, flags) : new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
+  const flags = input.ignoreCase === false ? '' : 'i';
+  const deadline = Date.now() + Math.max(100, Math.min(Number(input.maxDurationMs ?? 5000), 10000));
+  const matcher = createSearchMatcher(pattern, flags, input.regex === true, deadline);
   const options = {
     matcher, searchContent: input.searchContent === true,
     maxResults: Math.max(1, Math.min(Number(input.maxResults ?? 100), 200)),
@@ -550,16 +564,20 @@ export async function searchFiles(ctx, input) {
     maxVisitedEntries: boundedSearchVisitLimit(input.maxVisitedEntries),
     visitedEntries: 0,
     visitLimitHit: false,
-    deadline: Date.now() + Math.max(100, Math.min(Number(input.maxDurationMs ?? 5000), 10000))
+    deadline
   };
   const results = [];
-  await walkSearch(root, root, options, results, depth);
-  const timedOut = Date.now() >= options.deadline;
-  return {
-    root, count: results.length,
-    truncated: timedOut || options.visitLimitHit || results.length >= options.maxResults,
-    timedOut, visitLimitHit: options.visitLimitHit, visitedEntries: options.visitedEntries, results
-  };
+  try {
+    await walkSearch(root, root, options, results, depth);
+    const timedOut = Date.now() >= options.deadline;
+    return {
+      root, count: results.length,
+      truncated: timedOut || options.visitLimitHit || results.length >= options.maxResults,
+      timedOut, visitLimitHit: options.visitLimitHit, visitedEntries: options.visitedEntries, results
+    };
+  } finally {
+    await matcher.close();
+  }
 }
 export async function prepareShellCommand(ctx, input) {
   const command = checkShell(ctx, input.command);
@@ -570,7 +588,7 @@ export async function prepareShellCommand(ctx, input) {
   const info = await stat(cwd);
   if (!info.isDirectory()) throw new Error('cwd is not a directory');
   const cfg = power(ctx);
-  const timeoutMs = Math.max(1000, Math.min(Number(input.timeoutMs ?? cfg.maxCommandMs ?? 300000), Number(cfg.maxCommandMs ?? 300000)));
+  const timeoutMs = boundedCommandTimeout(input.timeoutMs, cfg.maxCommandMs ?? ctx.config.maxCommandMs ?? 86_400_000);
   const outputLimit = Math.max(4096, Math.min(Number(cfg.maxOutputBytes ?? 1048576), 8388608));
   const spec = shellSpec(command);
   return { file: spec.file, args: spec.args, cwd, timeoutMs, outputLimit, allowCodex };
@@ -579,7 +597,7 @@ export async function runShell(ctx, input) {
   const guarded = synchronousCommandInput(input);
   const prepared = await prepareShellCommand(ctx, guarded);
   const outputLimit = Math.min(prepared.outputLimit, 32 * 1024);
-  const result = await capture(input.command, prepared.cwd, prepared.timeoutMs, outputLimit, { allowCodex: prepared.allowCodex });
+  const result = await capture(input.command, prepared.cwd, prepared.timeoutMs, outputLimit, { allowCodex: prepared.allowCodex, workflowOperation: Number.isSafeInteger(ctx.workflowOperation?.fencingToken) ? ctx.workflowOperation : null, file: prepared.file, args: prepared.args });
   return { command: input.command, cwd: prepared.cwd, timeoutMs: prepared.timeoutMs, ...result };
 }
 
@@ -805,6 +823,13 @@ const ro = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const additive = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 const localDestructive = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 const openDestructive = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+// A mutable Core tool must advertise the same optional caller-generated retry
+// key required by the owner-pinned Native production route. The default local
+// API remains backward compatible; the route refuses missing keys in production.
+const ownerMutationRequestId = Object.freeze({
+  type: 'string', minLength: 1, maxLength: 128,
+  pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+});
 const continuationInputSchema = {
   type: 'object',
   properties: {
@@ -830,15 +855,24 @@ export const powerToolDefinitions = [
   { name: 'delete_path', description: 'Delete in a durable detached operation with recoverable backup by default. Permanent deletion is separately policy-gated. When this exact chat is already conversation-bound, include continuation for terminal handoff.', inputSchema: { type: 'object', properties: { path: { type: 'string' }, permanent: { type: 'boolean' }, continuation: continuationInputSchema }, required: ['path'], additionalProperties: false }, annotations: localDestructive },
   { name: 'search_files', description: 'Search names and optionally bounded UTF-8 file content across Power Mode filesystem scope. The synchronous search is time-, result-, and entry-visit-bounded; recursive scans of a bare Windows volume root are refused.', inputSchema: { type: 'object', properties: { path: { type: 'string' }, pattern: { type: 'string' }, regex: { type: 'boolean' }, ignoreCase: { type: 'boolean' }, searchContent: { type: 'boolean' }, depth: { type: 'integer', minimum: 0, maximum: 32 }, maxResults: { type: 'integer', minimum: 1, maximum: 1000 }, maxContentBytes: { type: 'integer', minimum: 1024 }, maxDurationMs: { type: 'integer', minimum: 100, maximum: 10000 }, maxVisitedEntries: { type: 'integer', minimum: 1, maximum: 5000 } }, required: ['pattern'], additionalProperties: false }, annotations: ro },
   { name: 'codex_plugin_refresh', description: 'Force-refresh Codex local plugin marketplace/cache through a short-lived app-server sidecar. Maintenance only: no prompts, exec, review, agent delegation, or arbitrary Codex arguments are accepted. Requires explicit confirmation from the current user request.', inputSchema: { type: 'object', properties: { confirmCurrentRequest: { type: 'boolean', enum: [true] }, cwd: { type: 'string' }, pluginName: { type: 'string', minLength: 1, maxLength: 256 }, timeoutMs: { type: 'integer', minimum: 1000, maximum: 8000 } }, required: ['confirmCurrentRequest'], additionalProperties: false }, annotations: openDestructive },
-  { name: 'run_shell', description: 'Run a short bounded platform shell command (PowerShell 7 on Windows, Bash on Linux). Synchronous execution is hard-limited to 10 seconds with compact output. Use operation_start for longer/unknown/high-output work; if operation tools are not exposed by the client, use one-shot start_terminal + bounded read_terminal. Explicit Power Mode only.', inputSchema: { type: 'object', properties: { command: { type: 'string' }, cwd: { type: 'string' }, timeoutMs: { type: 'integer', minimum: 1000, maximum: 30000 } }, required: ['command'], additionalProperties: false }, annotations: openDestructive },
+  { name: 'run_shell', description: 'Run a platform shell command (PowerShell 7 on Windows, Bash on Linux). Explicit timeoutMs above 10000 routes through durable operation_start with requestId; short direct execution stays bounded to 10 seconds. For unknown-duration work prefer operation_start with stable requestId; use one-shot start_terminal + bounded read_terminal when operation tools are not exposed. Explicit Power Mode only.', inputSchema: { type: 'object', properties: { command: { type: 'string' }, cwd: { type: 'string' }, timeoutMs: { type: 'integer', minimum: 1000, maximum: 30000 } }, required: ['command'], additionalProperties: false }, annotations: openDestructive },
   { name: 'system_info', description: 'Return OS, CPU, memory, user, Node and runtime information.', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: ro },
   { name: 'list_processes', description: 'List operating-system processes with PID and resource details when available.', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: ro },
   { name: 'kill_process', description: 'Terminate a process by PID; protected/system PIDs and this server are refused.', inputSchema: { type: 'object', properties: { pid: { type: 'integer' }, signal: { type: 'string' } }, required: ['pid'], additionalProperties: false }, annotations: localDestructive },
   { name: 'start_terminal', description: 'Start a platform terminal session and return immediately. With command and no interactive=true it is a one-shot background fallback for long or high-output work when operation_* tools are unavailable; retrieve output using bounded read_terminal pages. Use interactive=true only when later send_terminal input is genuinely required. With no command it remains interactive.', inputSchema: { type: 'object', properties: { cwd: { type: 'string' }, command: { type: 'string' }, interactive: { type: 'boolean' } }, additionalProperties: false }, annotations: openDestructive },
-  { name: 'read_terminal', description: 'Read a bounded page of buffered terminal stdout/stderr. Default is 32 KiB per stream; maxChars is capped at 64 KiB. Optional waitMs long-polls for new output for at most 5 seconds. Use nextStdoutOffset/nextStderrOffset for absolute paging without skipping unread output.', inputSchema: { type: 'object', properties: { id: { type: 'string' }, consume: { type: 'boolean' }, stdoutOffset: { type: 'integer', minimum: 0 }, stderrOffset: { type: 'integer', minimum: 0 }, maxChars: { type: 'integer', minimum: 1, maximum: 65536 }, waitMs: { type: 'integer', minimum: 0, maximum: 5000 } }, required: ['id'], additionalProperties: false }, annotations: ro },
+  { name: 'read_terminal', description: 'Read a bounded page of buffered terminal stdout/stderr. By default consume=true advances session output cursors; use consume=false for a non-consuming observation. Default is 32 KiB per stream; maxChars is capped at 64 KiB. Optional waitMs long-polls for new output for at most 5 seconds. Use nextStdoutOffset/nextStderrOffset for absolute paging without skipping unread output.', inputSchema: { type: 'object', properties: { id: { type: 'string' }, consume: { type: 'boolean' }, stdoutOffset: { type: 'integer', minimum: 0 }, stderrOffset: { type: 'integer', minimum: 0 }, maxChars: { type: 'integer', minimum: 1, maximum: 65536 }, waitMs: { type: 'integer', minimum: 0, maximum: 5000 } }, required: ['id'], additionalProperties: false }, annotations: { ...ro, readOnlyHint: false } },
   { name: 'send_terminal', description: 'Send input to an explicitly interactive terminal session. One-shot command sessions reject input.', inputSchema: { type: 'object', properties: { id: { type: 'string' }, input: { type: 'string' }, newline: { type: 'boolean' } }, required: ['id', 'input'], additionalProperties: false }, annotations: openDestructive },
   { name: 'stop_terminal', description: 'Stop and optionally remove a persistent terminal session.', inputSchema: { type: 'object', properties: { id: { type: 'string' }, signal: { type: 'string' }, remove: { type: 'boolean' } }, required: ['id'], additionalProperties: false }, annotations: localDestructive }
-];
+].map(definition => definition.annotations?.readOnlyHint === true ? definition : ({
+  ...definition,
+  inputSchema: {
+    ...definition.inputSchema,
+    properties: {
+      ...definition.inputSchema.properties,
+      requestId: ownerMutationRequestId
+    }
+  }
+}));
 export async function prepareDeferredPowerMutation(ctx, name, input) {
   const cfg = power(ctx);
   if (name === 'copy_path' || name === 'move_path') {
@@ -863,7 +897,7 @@ export async function prepareDeferredPowerMutation(ctx, name, input) {
   throw new Error('unsupported deferred power mutation');
 }
 
-export async function executePowerTool(ctx, name, input) {
+async function executePowerToolLocal(ctx, name, input) {
   switch (name) {
     case 'power_status': return powerStatus(ctx);
     case 'file_info': return fileInfo(ctx, input);
@@ -885,4 +919,32 @@ export async function executePowerTool(ctx, name, input) {
     case 'stop_terminal': return stopTerminal(ctx, input);
     default: throw Object.assign(new Error(`Unknown tool: ${name}`), { rpcCode: -32602 });
   }
+}
+
+const V102_PROTECTED_POWER_EFFECTS = new Set([
+  'write_file', 'create_directory', 'copy_path', 'move_path', 'delete_path',
+  'run_shell', 'kill_process', 'start_terminal', 'send_terminal',
+  'stop_terminal', 'codex_plugin_refresh'
+]);
+
+// The trusted Host injects executionAccess.run after verifying the
+// originating caller/owner and exact action. No provider means no mutation.
+// Preserve the legacy interface for profiles not enrolled in this policy.
+export async function executePowerTool(ctx, name, input) {
+  if (ctx?.config?.executionAccess?.required !== true
+      || !V102_PROTECTED_POWER_EFFECTS.has(name)) {
+    return executePowerToolLocal(ctx, name, input);
+  }
+  if (typeof ctx?.executionAccess?.run !== 'function') {
+    throw Object.assign(new Error('V102_EXECUTION_ACCESS_REQUIRED'),
+      { code: 'V102_EXECUTION_ACCESS_REQUIRED' });
+  }
+  const outcome = await ctx.executionAccess.run({ tool: name, args: input },
+    () => executePowerToolLocal(ctx, name, input));
+  if (!outcome || typeof outcome !== 'object'
+      || !Object.hasOwn(outcome, 'result') || !outcome.authorization) {
+    throw Object.assign(new Error('V102_EXECUTION_RECEIPT_REQUIRED'),
+      { code: 'V102_EXECUTION_RECEIPT_REQUIRED' });
+  }
+  return outcome.result;
 }

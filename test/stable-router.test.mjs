@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { startRouter, writeRouterStateAtomic } from '../src/stable-router.mjs';
+import { startRouter, readRouterState, writeRouterStateAtomic } from '../src/stable-router.mjs';
 
 function temp(){return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'rc-router-')));}
 function listen(server){return new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',()=>resolve(server.address().port));});}
@@ -26,6 +26,40 @@ function requestLocal(port,pathname,options={}){
 async function freePort(){
  const s=http.createServer();const p=await listen(s);await close(s);return p;
 }
+test('router state read rejects post-lstat replacement by another regular inode',()=>{
+ const root=temp(),file=path.join(root,'router.json');
+ const nativeLstat=fs.lstatSync;
+ const state={schema:1,profile:'fixture',generation:1,
+   active:{port:48321,version:'0.12.0-dev.88',commit:'a'.repeat(40),configSha256:'b'.repeat(64)}};
+ try {
+  writeRouterStateAtomic(file,state);
+  let swapped=false,hits=0;
+  try {
+   fs.lstatSync=function(target,...options){
+    const stat=nativeLstat.call(fs,target,...options);
+    if(target===file&&++hits===2){
+     swapped=true;
+     fs.renameSync(file,file+'.original');
+     fs.copyFileSync(file+'.original',file);
+    }
+    return stat;
+   };
+   assert.throws(()=>readRouterState(file),/ROUTER_(?:STATE_ALIAS|STATE_CHANGED)/);
+   assert.equal(swapped,true);
+  }finally{fs.lstatSync=nativeLstat;}
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('router writer rejects over-limit state without losing active generation',()=>{
+ const root=temp(),file=path.join(root,'router.json');
+ const state={schema:1,profile:'fixture',generation:1,
+   active:{port:48321,version:'0.12.0-dev.88',commit:'a'.repeat(40),configSha256:'b'.repeat(64)}};
+ try {
+  writeRouterStateAtomic(file,state);
+  assert.throws(()=>writeRouterStateAtomic(file,{...state,generation:2,
+    extra:'x'.repeat(1024*1024)},1),/ROUTER_STATE_TOO_LARGE/);
+  assert.equal(readRouterState(file).generation,1);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
 test('stable router switches atomically and drains in-flight request on old backend',async()=>{
  const root=temp();let router,a,b;try{
    let releaseA;const waitA=new Promise(r=>releaseA=r);

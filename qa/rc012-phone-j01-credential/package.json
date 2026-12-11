@@ -1,0 +1,1 @@
+{"name":"rc012-j01-phone-credential-bridge","private":true,"type":"module","scripts":{"test":"node --test --test-reporter=tap *.test.mjs"},"dependencies":{"@simplewebauthn/server":"14.1.0"}}

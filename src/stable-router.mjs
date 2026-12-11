@@ -1,10 +1,12 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import {readPinnedFileSync} from './pinned-file-read-sync.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const MAX_BODY = 16 * 1024 * 1024;
+const MAX_STATE_BYTES = 1024 * 1024;
 const LOOPBACK = '127.0.0.1';
 const MODERN_VERSION = '2026-07-28';
 const SUBSCRIPTION_ID_META_KEY = 'io.modelcontextprotocol/subscriptionId';
@@ -59,20 +61,30 @@ export function validateRouterState(value) {
 }
 export function readRouterState(file) {
   file=localFile(file);
-  const stat=fs.lstatSync(file);
-  if(!stat.isFile()||stat.nlink>1) fail('ROUTER_STATE_ALIAS');
-  return validateRouterState(JSON.parse(fs.readFileSync(file,'utf8')));
+  const before=fs.lstatSync(file,{bigint:true});
+  if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1n||
+    before.size<1n||before.size>BigInt(MAX_STATE_BYTES))fail('ROUTER_STATE_ALIAS');
+  try{
+    const data=readPinnedFileSync(file,MAX_STATE_BYTES,before,'ROUTER_STATE_CHANGED');
+    localFile(file);
+    return validateRouterState(JSON.parse(data.toString('utf8')));
+  }catch(error){
+    if(typeof error?.message==='string'&&error.message.startsWith('ROUTER_'))throw error;
+    fail('ROUTER_STATE_CHANGED');
+  }
 }
 export function writeRouterStateAtomic(file,state,expectedGeneration=null) {
   file=localFile(file);
   const next=validateRouterState(state);
+  const encoded=JSON.stringify(next,null,2)+'\n';
+  if(Buffer.byteLength(encoded,'utf8')>MAX_STATE_BYTES)fail('ROUTER_STATE_TOO_LARGE');
   if(fs.existsSync(file) && expectedGeneration!==null){
     const current=readRouterState(file);
     if(current.generation!==expectedGeneration) fail('ROUTER_GENERATION_CONFLICT');
   }
   fs.mkdirSync(path.dirname(file),{recursive:true});
   const tmp=file+'.tmp-'+process.pid+'-'+Date.now().toString(36);
-  fs.writeFileSync(tmp,JSON.stringify(next,null,2)+'\n',{encoding:'utf8',mode:0o600});
+  fs.writeFileSync(tmp,encoded,{encoding:'utf8',mode:0o600});
   fs.renameSync(tmp,file);
   return next;
 }
@@ -243,7 +255,12 @@ export async function startRouter({listenPort,stateFile,runtimeFile=null,host=LO
     upstream.once('error',error=>{done();if(!res.destroyed){if(!res.headersSent)res.writeHead(502,{'content-type':'application/json'});res.end(JSON.stringify({ok:false,error:'ROUTER_UPSTREAM_UNAVAILABLE',detail:error.code||'ERROR'}));}});
     upstream.end(body);
   });
-  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(listenPort,host,resolve);});
+  try {
+    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(listenPort,host,resolve);});
+  } catch(error) {
+    clearInterval(routeTimer);
+    throw error;
+  }
   if(runtimeFile){
     runtimeFile=localFile(runtimeFile);fs.mkdirSync(path.dirname(runtimeFile),{recursive:true});
     const state={schema:1,pid:process.pid,host,port:listenPort,stateFile,sourceSha256:ROUTER_SOURCE_SHA256,startedAt:new Date().toISOString()};

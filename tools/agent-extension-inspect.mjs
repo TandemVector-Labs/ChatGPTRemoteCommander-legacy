@@ -3,18 +3,27 @@ import os from 'node:os';
 import { createAgentExtensionRegistry } from '../src/agent-extensions.mjs';
 
 const args=process.argv.slice(2);
+// Inspect is read-only. Nevertheless, command selection is a code-owned
+// whitelist: no argv-supplied prototype names or ambiguous mode spellings
+// may influence the path chosen by the local inspection CLI.
+const INSPECT_COMMANDS=Object.freeze({
+  '--root':'root','--id':'id','--capability':'capability',
+  '--task':'task','--skill':'skill','--help':'help'
+});
 const roots=[];
 const capabilities=[];
 let id=null;
 let task=null;
 let skillId=null;
 for(let i=0;i<args.length;i++){
-  if(args[i]==='--root' && args[i+1]) roots.push(path.resolve(args[++i]));
-  else if(args[i]==='--id' && args[i+1]) id=args[++i];
-  else if(args[i]==='--capability' && args[i+1]) capabilities.push(args[++i]);
-  else if(args[i]==='--task' && args[i+1]) task=args[++i];
-  else if(args[i]==='--skill' && args[i+1]) skillId=args[++i];
-  else if(args[i]==='--help'){
+  const command=Object.hasOwn(INSPECT_COMMANDS,args[i])
+    ?INSPECT_COMMANDS[args[i]]:null;
+  if(command==='root' && args[i+1]) roots.push(path.resolve(args[++i]));
+  else if(command==='id' && args[i+1]) id=args[++i];
+  else if(command==='capability' && args[i+1]) capabilities.push(args[++i]);
+  else if(command==='task' && args[i+1]) task=args[++i];
+  else if(command==='skill' && args[i+1]) skillId=args[++i];
+  else if(command==='help'){
     console.log('Usage: node tools/agent-extension-inspect.mjs [--root DIR] [--id ID] [--capability CAP]... [--task TEXT] [--skill ID]');
     process.exit(0);
   } else {

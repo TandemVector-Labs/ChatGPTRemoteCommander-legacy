@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Shell parser preflight before modifying CI environment
         run: bash -n desktop/linux-control-center/test_native_render_r35.sh
       - name: Install native isolated GTK/X11 screenshot dependencies
@@ -30,7 +30,7 @@ jobs:
           bash desktop/linux-control-center/test_native_render_r35.sh
       - name: Preserve isolated screenshot and receipt
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gtk-control-center-r35-synthetic-visual
           path: dist/ui-preview-r35/

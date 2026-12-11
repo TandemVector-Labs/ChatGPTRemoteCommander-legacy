@@ -17,7 +17,7 @@
   ],
   "maxReadBytes": 524288,
   "maxWriteBytes": 524288,
-  "maxCommandMs": 120000,
+  "maxCommandMs": 86400000,
   "asyncOperations": {
     "enabled": true,
     "backgroundFirst": true,

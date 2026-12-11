@@ -1,4 +1,8 @@
+import {readPinnedPowerFile} from './pinned-power-file-read.mjs';
+import { createSearchMatcher } from './bounded-search-regex.mjs';
 import os from 'node:os';
+import {assertAllowedShellCommand} from './blocked-shell-policy.mjs';
+import {boundedCommandTimeout} from './command-timeout-limits.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -7,6 +11,7 @@ import {
   realpath, rename, rm, stat, writeFile
 } from 'node:fs/promises';
 import { isWithin } from './security.mjs';
+import { effectivePowerMode } from './effective-power-mode.mjs';
 
 const terminals = new Map();
 let terminalCounter = 1;
@@ -16,8 +21,9 @@ function expandEnv(value) {
 }
 
 function power(ctx) {
-  if (ctx.config.powerMode?.enabled !== true) throw new Error('Power Mode is disabled');
-  return ctx.config.powerMode;
+  const scope = effectivePowerMode(ctx.config, { accessStatus: ctx.accessStatus });
+  if (scope.enabled !== true) throw new Error('Power Mode is disabled');
+  return scope;
 }
 
 function resolveTarget(ctx, userPath, base = ctx.roots[0]) {
@@ -58,11 +64,7 @@ function checkShell(ctx, command) {
   const cfg = power(ctx);
   if (cfg.allowShell !== true) throw new Error('shell execution is disabled');
   if (typeof command !== 'string' || command.trim().length === 0) throw new Error('command is required');
-  for (const raw of cfg.blockedShellPatterns || []) {
-    const pattern = new RegExp(raw, 'i');
-    if (pattern.test(command)) throw new Error(`command blocked by policy: ${raw}`);
-  }
-  return command;
+  return assertAllowedShellCommand(command,cfg.blockedShellPatterns ?? []);
 }
 async function capture(command, cwd, timeoutMs, outputLimit) {
   const child = spawn('pwsh.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], {
@@ -74,11 +76,13 @@ async function capture(command, cwd, timeoutMs, outputLimit) {
   child.stdout.on('data', (chunk) => { if (stdout.length < outputLimit) stdout += chunk.toString('utf8'); });
   child.stderr.on('data', (chunk) => { if (stderr.length < outputLimit) stderr += chunk.toString('utf8'); });
   const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeoutMs);
-  const outcome = await new Promise((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', (code, signal) => resolve({ code, signal }));
-  });
-  clearTimeout(timer);
+  let outcome;
+  try {
+    outcome = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code, signal) => resolve({ code, signal }));
+    });
+  } finally { clearTimeout(timer); }
   return {
     exitCode: outcome.code, signal: outcome.signal, timedOut,
     stdout, stderr,
@@ -114,11 +118,8 @@ export async function fileInfo(ctx, input) {
 
 export async function readAnyFile(ctx, input) {
   const target = resolveTarget(ctx, input.path);
-  const info = await stat(target);
-  if (!info.isFile()) throw new Error('path is not a file');
   const maxBytes = Number(power(ctx).maxFileBytes ?? 8 * 1024 * 1024);
-  if (info.size > maxBytes) throw new Error(`file exceeds Power Mode maxFileBytes (${maxBytes})`);
-  const buffer = await readFile(target);
+  const buffer = await readPinnedPowerFile(target,maxBytes);
   const encoding = input.encoding === 'base64' ? 'base64' : 'utf8';
   return {
     path: target, bytes: buffer.length, sha256: digest(buffer), encoding,
@@ -208,20 +209,19 @@ async function walkSearch(root, current, input, results, depth) {
     if (results.length >= input.maxResults) break;
     const full = path.join(current, entry.name);
     const rel = path.relative(root, full);
-    const nameHit = input.matcher.test(entry.name) || input.matcher.test(rel);
+    const nameHit = (await input.matcher.test(entry.name)) || (await input.matcher.test(rel));
     if (nameHit) results.push({ path: full, relativePath: rel, type: entry.isDirectory() ? 'directory' : 'file', match: 'name' });
     if (entry.isFile() && input.searchContent && results.length < input.maxResults) {
       try {
-        const info = await stat(full);
-        if (info.size <= input.maxContentBytes) {
-          const buffer = await readFile(full);
-          if (!buffer.includes(0)) {
-            const text = buffer.toString('utf8');
-            input.matcher.lastIndex = 0;
-            if (input.matcher.test(text)) results.push({ path: full, relativePath: rel, type: 'file', match: 'content' });
-          }
+        const buffer = await readPinnedPowerFile(full, Math.floor(input.maxContentBytes));
+        if (!buffer.includes(0)) {
+          const text = buffer.toString('utf8');
+          if (await input.matcher.test(text)) results.push({ path: full, relativePath: rel, type: 'file', match: 'content' });
         }
-      } catch { /* unreadable files are skipped */ }
+      } catch (error) {
+        if (typeof error?.code === 'string' && error.code.startsWith('SEARCH_REGEX_')) throw error;
+        // Unreadable files are skipped; matcher timeouts always propagate.
+      }
     }
     if (entry.isDirectory() && depth > 0) await walkSearch(root, full, input, results, depth - 1);
   }
@@ -230,16 +230,21 @@ async function walkSearch(root, current, input, results, depth) {
 export async function searchFiles(ctx, input) {
   const root = resolveTarget(ctx, input.path ?? '.');
   const pattern = String(input.pattern ?? '');
-  const flags = input.ignoreCase === false ? 'g' : 'gi';
-  const matcher = input.regex === true ? new RegExp(pattern, flags) : new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
+  const flags = input.ignoreCase === false ? '' : 'i';
+  const deadline = Date.now() + Math.max(100, Math.min(Number(input.maxDurationMs ?? 5000), 10000));
+  const matcher = createSearchMatcher(pattern, flags, input.regex === true, deadline);
   const options = {
     matcher, searchContent: input.searchContent === true,
     maxResults: Math.max(1, Math.min(Number(input.maxResults ?? 100), 1000)),
     maxContentBytes: Math.max(1024, Math.min(Number(input.maxContentBytes ?? 1048576), 8388608))
   };
   const results = [];
-  await walkSearch(root, root, options, results, Math.max(0, Math.min(Number(input.depth ?? 6), 32)));
-  return { root, count: results.length, truncated: results.length >= options.maxResults, results };
+  try {
+    await walkSearch(root, root, options, results, Math.max(0, Math.min(Number(input.depth ?? 6), 32)));
+    return { root, count: results.length, truncated: results.length >= options.maxResults, results };
+  } finally {
+    await matcher.close();
+  }
 }
 export async function runShell(ctx, input) {
   const command = checkShell(ctx, input.command);
@@ -247,7 +252,7 @@ export async function runShell(ctx, input) {
   const info = await stat(cwd);
   if (!info.isDirectory()) throw new Error('cwd is not a directory');
   const cfg = power(ctx);
-  const timeoutMs = Math.max(1000, Math.min(Number(input.timeoutMs ?? cfg.maxCommandMs ?? 300000), Number(cfg.maxCommandMs ?? 300000)));
+  const timeoutMs = boundedCommandTimeout(input.timeoutMs, cfg.maxCommandMs ?? ctx.config.maxCommandMs ?? 86_400_000);
   const outputLimit = Math.max(4096, Math.min(Number(cfg.maxOutputBytes ?? 1048576), 8388608));
   const result = await capture(command, cwd, timeoutMs, outputLimit);
   return { command, cwd, timeoutMs, ...result };

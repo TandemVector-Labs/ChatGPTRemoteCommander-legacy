@@ -8,6 +8,15 @@ export const RETRY_GUARD_LIMITS = Object.freeze({
   mcpResponseMaxBytes: DEFAULT_MCP_RESPONSE_MAX_BYTES
 });
 
+// A declared long command cannot be bound to the synchronous MCP response
+// budget. Its original requestId and effect must be routed to durable start.
+export function shouldAutoDeferCommand(name, input) {
+  if(name!=='run_shell' && name!=='run_project_command') return false;
+  const duration=input?.timeoutMs;
+  return typeof duration==='number' && Number.isSafeInteger(duration)
+    && duration>DEFAULT_SYNC_COMMAND_MAX_MS;
+}
+
 export function synchronousCommandInput(input = {}, maxMs = DEFAULT_SYNC_COMMAND_MAX_MS) {
   const requested = input?.timeoutMs;
   if (requested !== undefined) {

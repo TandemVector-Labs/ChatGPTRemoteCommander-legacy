@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SOURCE_REF="${REMOTE_COMMANDER_SOURCE_REF:-v0.10.23}"
+SOURCE_REF="${REMOTE_COMMANDER_SOURCE_REF:-v0.12.0}"
 EXPECTED_COMMIT="${REMOTE_COMMANDER_EXPECTED_COMMIT:-}"
 INSTALL_DIR=""
 ENABLE_GUI=0
@@ -11,7 +11,7 @@ REPO_URL="${REMOTE_COMMANDER_REPO_URL:-https://github.com/GOD13emad/ChatGPTRemot
 usage() {
   cat <<'USAGE'
 Usage: server-install-linux.sh [options]
-  --source-ref REF          Git ref to install (default: v0.10.23)
+  --source-ref REF          Git ref to install (default: v0.12.0)
   --expected-commit SHA     Require the fetched ref to resolve to this exact commit
   --install-dir PATH        Override the normal per-user install directory
   --enable-gui              Keep GUI capabilities enabled (desktop Linux only)
@@ -48,8 +48,46 @@ as_root() {
 
 install_bootstrap_packages() {
   if need apt-get; then
-    as_root apt-get update
-    as_root apt-get install -y git curl unzip tar xz-utils ca-certificates python3
+    # APT owns dependency resolution and effects. Retry only catalog refresh,
+    # never a possibly partial package transaction. Native sudo is retained.
+    local native_arch
+    native_arch="$(dpkg --print-architecture)" || return 1
+    [[ "$native_arch" =~ ^[a-z0-9][a-z0-9-]{0,31}$ && "$native_arch" != all ]] || return 1
+    local attempt=1
+    local -a packages=(git curl unzip tar xz-utils ca-certificates python3 gpgv libx11-6 libxi6 libxkbcommon0 libatomic1)
+    while ! as_root apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update; do
+      if (( attempt == 3 )); then
+        echo 'APT_BOOTSTRAP_CATALOG_REFRESH_FAILED' >&2
+        return 1
+      fi
+      sleep "$((attempt * 4))" || return 1
+      attempt=$((attempt + 1))
+    done
+    local plan
+    plan="$(as_root env LC_ALL=C apt-get --simulate --no-remove --no-install-recommends install -- "${packages[@]}")" || return 1
+    if grep -Eq '^(Remv|Purg)[[:space:]]' <<< "$plan"; then
+      echo 'APT_BOOTSTRAP_REMOVAL_REJECTED' >&2
+      return 1
+    fi
+    if ! as_root apt-get -o Acquire::Retries=3 --no-remove --no-install-recommends install -y -- "${packages[@]}"; then
+      echo 'APT_BOOTSTRAP_EFFECT_RECONCILIATION_REQUIRED' >&2
+      return 1
+    fi
+    local pkg rows
+    for pkg in "${packages[@]}"; do
+      rows="$(dpkg-query -W -f='${Package}|${Architecture}|${Status}|${Version}\n' -- "$pkg")" || return 1
+      # Select exactly one native or architecture-independent record; foreign
+      # instances cannot satisfy readiness. Reject malformed or ambiguous rows.
+      if ! awk -F '|' -v name="$pkg" -v native="$native_arch" '
+        NF != 4 || $1 != name || $2 !~ /^[a-z0-9][a-z0-9-]*$/ || length($2) > 32 || seen[$2]++ || $3 == "" { bad=1; next }
+        $2 == native || $2 == "all" { count++; if ($3 != "install ok installed" || $4 !~ /^[A-Za-z0-9.+:~_-]+$/ || length($4) > 128) bad=1 }
+        END { exit (bad || count != 1) }
+      ' <<< "$rows"; then
+        echo "APT_BOOTSTRAP_POSTCONDITION_FAILED: $pkg" >&2
+        return 1
+      fi
+    done
+    return 0
   elif need dnf; then
     as_root dnf install -y git curl unzip tar xz ca-certificates python3
   elif need yum; then
@@ -94,7 +132,35 @@ if [[ -n "$EXPECTED_COMMIT" && "${resolved,,}" != "${EXPECTED_COMMIT,,}" ]]; the
 fi
 git -C "$stage" checkout --detach "$resolved" >/dev/null
 expected_version="$(sed -nE 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$stage/package.json" | head -n1)"
-[[ "$expected_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Staged package version is invalid.' >&2; exit 1; }
+if ! [[ "$expected_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  # Development source requires a matching local, non-promotable release train.
+  # Do not accept an arbitrary tag or mark the development source as Stable.
+  dev_minor=''
+  if [[ "$expected_version" =~ ^0\.(11|12)\.0-dev\.[1-9][0-9]*$ ]]; then
+    dev_minor="${BASH_REMATCH[1]}"
+  else
+    echo 'Unknown development source version.' >&2
+    exit 1
+  fi
+  if ! python3 - "$stage/docs/release-train-0.${dev_minor}.json" "$expected_version" "0.${dev_minor}" <<'PY'
+import json,sys
+try:
+    with open(sys.argv[1],encoding='utf-8') as f: train=json.load(f)
+    assert train['train']==sys.argv[3]
+    assert train['sourceVersion']==sys.argv[2]
+    assert train['status']=='INTEGRATION_CANDIDATE_NOT_FINAL'
+    assert train['channel']=='development'
+    for key in ('isStable','publishApproved','autoupdateApproved','installedPromotionApproved'):
+        assert train[key] is False
+    assert train['releaseTag'] is None
+except (OSError, ValueError, KeyError, AssertionError):
+    sys.exit(1)
+PY
+  then
+    echo 'Staged package version is invalid.' >&2
+    exit 1
+  fi
+fi
 
 installer="$stage/install.sh"
 [[ -f "$installer" ]] || { echo 'Staged install.sh is missing.' >&2; exit 1; }

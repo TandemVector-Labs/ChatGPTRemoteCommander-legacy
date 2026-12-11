@@ -1,61 +1,209 @@
-# Current release authority — 2026-10-14
+# Remote Commander — active owner release authority
 
-## 2026-10-14 R498 authoritative source/release delta
+**Effective 2026-12-02 — single authoritative product and release policy.**
 
-- The latest qualified and merged `main` **source candidate** is `bf9df020cbe7943ab20548685c13f49909cb9ff9`, exact tree `5ffd0e398cf90b1140d0feb119d5613e35249df0`. Post-merge CI and Release Sync PASS. This does **not** mean released Stable.
-- Earlier J01/Mesh PRs and their separate heads in the historical audit below have now been integrated through PR #211; that historical status is retained as provenance only. Release note `docs/RELEASE_0.10.21.md` states exact integrated feature scope and remaining acceptance gates.
-- Public immutable authority remains **Core v0.10.20** and **Browser v0.8.1** until an annotated `v0.10.21` tag, immutable 20-asset manifest, final-setup verified Sigstore attestation, and GitHub Release success have independently been recorded.
-- Installed Core on Emad-PC, Emad-Linux and MMZ-Linux still reports `0.10.20`; Saeid Windows is offline / cause unverified. Emad native Desktop was independently upgraded in-place to `0.10.20`; GUI historical effect still `NATIVE_OUTCOME_UNCERTAIN_RESTART_REQUIRED` and must not be replayed/cleared.
-- Separate owner-critical gates: native installed GUI/Browser profiles/RTL/HiDPI, Linux MMZ root-owned Chromium sandbox (owner password prompt currently pending), authenticated Same-chat Work events and configured Runner, safe in-place rollback on target devices, all-host deployment, full cumulative Brain. Planner PR #204 remains local-only, not auto-promoted.
-- An obsolete `0.10.20` Linux auto-updater removed a `0.10.21` NoPromote test directory after successful qualification. This is not a reason to delete any historical root. The current source includes R205 retirement guard; reverify after install. Do not run older updater cleanup against newly staged candidate directories before acceptance.
+## Canonical line
 
+The sole development, contributor integration, CodeQL remediation, source-build, review, validation and release repository is [`GOD13emad/ChatGPTRemoteCommander`](https://github.com/GOD13emad/ChatGPTRemoteCommander). Submit new developer work here. Integrate exact-SHA reviewed deltas in one coordinated source line; do not overwrite concurrent work or force-update protected `main`.
 
-This is the current **public release/roadmap pointer** for Remote Commander Core and its separately released Browser. It does **not** replace historic provenance, privately verified cumulative Project Brains, exact machine installation readbacks, or acceptance evidence.
+The organizational [`TandemVector-Labs/ChatGPTRemoteCommander`](https://github.com/TandemVector-Labs/ChatGPTRemoteCommander) must be **README-only before acceptance of the personal Stable**. It is not a second development or prerelease publisher. Historical organization PRs and refs are review inputs only. After publication and independent verification of the personal Stable, transfer only that accepted release snapshot to the organization through non-force protected review.
 
-## Immutable released baselines
+## Version and release contract
 
-| Product | Released baseline | Exact annotated-tag target | Boundary |
-| --- | --- | --- | --- |
-| Remote Commander Core | [v0.10.20](https://github.com/GOD13emad/ChatGPTRemoteCommander/releases/tag/v0.10.20) | `362375c464948be3001b307650c13fc3353ed05b` | Published stable Core; not an integrated multi-product FINAL |
-| Remote Commander Browser | [v0.8.1](https://github.com/Usefull-Skills/remote-commander-browser/releases/tag/v0.8.1) | `39258bc8e143aa666465e0ad63c4f277b075fcf3` | Separate published Browser; later UI branches are not Stable |
+- **Current sole development candidate:** owner-facing `0.12.0.122`, with valid npm/Electron/Core/Plugin SemVer `0.12.0-dev.122`. Increment future development numbers monotonically and consistently across the two labels. Both labels identify **one product build**.
+- **First planned Stable:** `v0.12.1`, first published and independently accepted in personal GitHub. Historical v0.12.0 Stable approval is not v0.12.1 release acceptance; the owner-wide standing unsigned distribution policy below applies to this version.
+- **Future product roadmap:** qualified `0.12.x` maintenance → `0.13.x` → successive validated updates → final `1.0.0`.
+- **Current state:** `INTEGRATION_CANDIDATE_NOT_FINAL` / NoPromote. No automatic update, installed promotion, release tag or public stable authorization.
 
-Both cited releases were rechecked with `immutable=true`, `draft=false`, `prerelease=false` on 2026-10-14. Their release assets have per-asset SHA-256 metadata. A release/tag readback proves publication identity, not safety of every local installed executable.
+## Publisher-signature policy — standing owner authorization (2026-12-05)
 
-The Core `main` head independently rechecked on **2026-10-14** is `6f52f93cbc04ba30354b35cd144ffc96aaa20aba`, still unreleased **development** `0.10.21`. The earlier integrated development commit `376a8eca5ed7e779f58257ef7fcfa03b25fed745` (2026-10-13) and older historical commits remain provenance, not promotion targets. `main` is moving source authority, **not** immutable Stable v0.10.20 or permission to promote any development build.
+All owner-controlled products, including Remote Commander `v0.12.1` and subsequent versions, may be **distributed UNSIGNED** until a genuinely free, publicly trusted signing option has been independently qualified. This standing owner decision supersedes the earlier *version-only signature-waiver requirement*; no new per-version unsigned consent is required. An unsigned build is never claimed to have a trusted Windows publisher. Release notes must disclose `Unknown publisher`, SmartScreen, Smart App Control and enterprise-policy restrictions. No bypass or disablement of OS protections is permitted.
 
-## Current development and verification, not Stable
+**Distribution-mode consent is not release acceptance.** Exact-source Windows/Linux CI, CodeQL, independent security/Code Owner review, GitHub Sigstore provenance and SHA-256 integrity, native owner G01/J01, HTTPS/mTLS, Signed Worker, installer/updater/R157, rollback/rescue, boot/login and complete fleet acceptance remain required. Do not tag, publish, retarget Latest or install/promote while `NoPromote` is in force. Revalidate actual code-signing trust before moving to free signed releases. The active machine-checkable Commander policy is [UNSIGNED_WINDOWS_RELEASE_POLICY.json](UNSIGNED_WINDOWS_RELEASE_POLICY.json); the version-specific v0.12.0 waiver remains historical.
 
-- [Core PR #174](https://github.com/GOD13emad/ChatGPTRemoteCommander/pull/174) was **merged on 2026-10-11** (merge commit `19546c525eff9c603ea2f7a7e43ac096591a2bc9`), so repeating its old Draft-PR merge gate is **SUPERSEDED—DO NOT RUN**. Windows Job Object containment is in development `main`. **Exact-version v0.10.21 hosted qualification, native installed updater candidate-first E2E, rollback and release acceptance remain OPEN.**
-- [Core PR #192](https://github.com/GOD13emad/ChatGPTRemoteCommander/pull/192) was **merged on 2026-10-12** as `8570b3a1b37e2ff7a2d2fd08d0924f52b37bb88d`; it aligns the Windows native Control Center UI version with Core `0.10.21`. Core CI and Release Sync for that exact push are `success`; this **does not establish a v0.10.21 release or four-host native UI acceptance**.
-- [Core PR #195](https://github.com/GOD13emad/ChatGPTRemoteCommander/pull/195) **merged 2026-10-13** into development `main` as `376a8eca5ed7e779f58257ef7fcfa03b25fed745`. It provides a narrowly scoped Linux click **pre-dispatch** `NOT_APPLIED` receipt when a GNOME focus/geometry guard rejects before Mutter input; all missing/uncertain receipts, Windows focus failures and other input actions remain fail-closed, and stale frames/leases are never replayed. Exact PR head `bf07df4ea62d30be4df05862dbc6dcb43648c315` passed 5/5 hosted Windows/Ubuntu/isolated-updater checks and scoped native Linux/Windows contract regressions. This is **source qualification only**: it neither resets previously latched GUI uncertainty nor establishes a v0.10.21 Release, owner visual acceptance or deployed rollback.
-- [Core PR #172](https://github.com/GOD13emad/ChatGPTRemoteCommander/pull/172) is a **fail-closed four-host UI release readiness checker**. CI proving that `BLOCKED` is correctly produced is not proof that signing, installation, owner UI validation, or rollback are complete. Do not enable Auto Update from a sample blocked manifest.
-- Windows/Linux Control Center and monitoring have Draft UI feature and integration PRs, not a four-host accepted stable rollout. Native profile/task CRUD, desktop icons/window/RTL/HiDPI owner acceptance and authenticated control require separate validation.
-- [Browser PR #89](https://github.com/Usefull-Skills/chatgpt-cef-linux/pull/89) **merged 2026-10-12**, as did [Browser UI PR #81](https://github.com/Usefull-Skills/chatgpt-cef-linux/pull/81). Browser `main` was observed at `d04ae5b5b0129b7c2b199ee99a22bda6709edf66` on 2026-10-13. These are **development source** changes only; Browser v0.8.1 remains the latest immutable public stable release. Native visual/login/profile-owner acceptance and transactional multi-host rollback are NOT yet evidenced.
-- Durable workflow engine and scheduler availability are distinct from a configured, authorized autonomous Runner and authenticated same-chat delivery. Neither can be inferred from a capability flag or queued record.
+## Practical device-independent security — owner correction 2026-12-06
 
-## Definition of final integrated product
+The product must be useful on headless servers, older PCs, and machines
+without Bluetooth, a smartphone, Windows Hello, or an active GUI. **Phone,
+Bluetooth and stronger device-confirmation methods remain OPTIONAL
+owner-selected enhancements**, never mandatory hardware requirements.
+Do not delete existing optional phone/J01 research, supported connectors,
+documentation or a future opt-in UI on this basis.
 
-FINAL requires separately verified Core/Browser identity; one approved stable and one controlled development release on the development hosts; no stale/unknown live authority; Windows/Linux UI parity, signed or explicitly approved artifact provenance, authenticated and profile-preserving CEF/GUI operations, STOP/Mutex no-replay, safe task/profile/monitoring control, bounded workflow execution with real same-chat ACK, interruption/power-return recovery, versioned canary/install/uninstall/rollback across enrolled hosts, then independently verified cumulative Project Brain and closure. No whole-project percentage is claimed.
+Use proportionate security rather than treating every action as an admin
+transaction:
 
-Critical gates remain OPEN for native owner visual acceptance, native Windows updater E2E, STOP/Mutex, workflow Runner/ACK, trusted signing, all-host rollback, and real recovery/soak. Optional Game/Video/Local-AI extensions are separately gated and cannot be silently promoted into Core readiness.
+- **Tier A — Connection diagnostics:** authenticated pinned private mTLS
+  transport and independently attested pair/conversation; read-only
+  v2_private_status, discovery and bounded health. No repeat J01 prompt,
+  phone or Worker grant. No privileged tool, arbitrary system_status
+  metadata, filesystem, shell or process access at this level.
+- **Tier B — Ordinary owner-token work (target behavior):** host-owner
+  filesystem/project and permitted shell within an explicitly enrolled
+  owner profile and current scoped authenticated session. Prefer one
+  bounded owner session approval over repeated prompts, with action
+  identifiers, revocation and audits. No Administrator/root implied.
+  Existing signed Worker admission remains required until a separately
+  reviewed per-session owner-token policy has passed real-host tests.
+  This paragraph is a target, **not an authorization to bypass J01 now**.
+- **Tier C — Elevated or destructive effects:** root/Administrator
+  privilege, enrollment, delete/overwrite with high impact, security
+  changes, public publish and irreversible routing require the relevant
+  native OS permission and an exact, logged, revocable authorization.
+  Never silence UAC/sudo, accept spoofable desktop prompts, or fabricate
+  owner approval.
+- **Optional stronger factors:** phone/Android Protected Confirmation,
+  Bluetooth, platform WebAuthn, Windows Hello or an external key may be
+  enabled when independently qualified and the owner chooses them.
+  Their absence never blocks A or normal local owner-token workflows.
+- **Headless/old-device fallback:** use existing OS account, owner-pinned
+  private TLS/SSH credentials, an approved scoped machine identity, and
+  recorded approval through a genuinely supported native remote operator
+  workflow; do not require a local Windows Hello prompt or phone on a
+  headless server. Admin operations remain blocked until a valid
+  administrative authorization is received.
 
+Rollout proceeds in independent gates: enable A without J01 once secure
+pair identity is verified; independently qualify B on one owner host;
+then C/rollback, installed artifacts and the fleet. NO_PROMOTE applies
+to the existing blocked production cutover until the relevant exact
+product and installer acceptance tests pass. No phone-only critical path.
 
-## 2026-10-14 — evidence-backed readiness delta (source-only, NOT a release)
+### Source-only persisted pair restoration — current acceptance boundary
 
-- **Released immutable authority unchanged:** Core `v0.10.20` and Browser `v0.8.1`; latest reviewed Core development main `6f52f93cbc04ba30354b35cd144ffc96aaa20aba`. The Browser's canonical repository is [Usefull-Skills/remote-commander-browser](https://github.com/Usefull-Skills/remote-commander-browser). Neither development main nor feature PRs are approved stable build identifiers.
-- **Hosted isolated rollback scoped PASS:** main SHA `6f52f93cbc04ba30354b35cd144ffc96aaa20aba` ran real candidate promotion and rollback in *disposable* GitHub Actions environments: [Windows R173](https://github.com/GOD13emad/ChatGPTRemoteCommander/actions/runs/38465185128) logged `R173_FINAL=PASS_WINDOWS_REAL_PROMOTION_ROLLBACK_ZERO_OWNED`; [Linux R170](https://github.com/GOD13emad/ChatGPTRemoteCommander/actions/runs/38465155710) logged `R170_PASS` and zero owned Node descendants. Both jobs succeeded. This is **NOT** production-host installer, live login, or four-host rollback acceptance.
-- **Native Core and GUI remain distinct:** three host MCP profiles (Emad Windows, Emad Linux, MMZ Linux) responded as Core `0.10.20` on October 14, while Saeid Windows was unreachable through its tunnel; whether powered off is unknown. Emad Windows `RemoteCommander.exe` independently read as `0.10.14.0`, different from the `0.10.20` MCP backend. Its native GUI reported `NATIVE_OUTCOME_UNCERTAIN_RESTART_REQUIRED`; preserve historic unknown effect, do not restart/clear/replay or infer `NOT_APPLIED` from new source.
-- **GUI J01 source proof is separate:** [Draft PR #208](https://github.com/GOD13emad/ChatGPTRemoteCommander/pull/208) exact head `6f6daa6f45489fa50e801bb189df11469932bee8` has cross-platform hosted checks and a 92/92 focused isolated Windows node test readback, including crash/no-replay regression. Existing in-memory incidents and arbitrary power-loss owner outcome remain **UNRESOLVED**. Source is not stable or deployed.
-- **Transfer Mesh verified within two-host developer pilot only:** [Draft PR #202](https://github.com/GOD13emad/ChatGPTRemoteCommander/pull/202) exact head `34ca8c69d482e9c1ac03dbdd7061cd45b0b86f0e`. Emad PC and Emad Linux portable V2 backend files shared SHA256 `3d7c740fcf8b43bfce4f3a470d286b0de6cc6c59b1aeeeef624381b74c1cca66` matching the PR source; both private Syncthing doctors reported three connected peers, isolated private pair folders and paused legacy broadcast. A **real 10 GiB** PC→Linux transfer from earlier R18 had independent post-clean full SHA256 rechecks on both retained shared payloads (`c4bdc6ec0b8e3a491e5158cadac691a266e22fdbe6d897005bf252b43d9b9e61`). This closes a two-host integrity E2E subset, NOT Core/native four-host rollout, arbitrary power-loss, direct-versus-relay or authenticated project acceptance.
-- **Release provenance still blocked:** Windows v0.10.21 candidate setup was reported `NotSigned`; a version-specific unsigned-with-Sigstore policy is drafted, but a successful PR build artifact is not a tagged, provenance-verified, owner-installed product. Never disable Windows security warnings. Browser PR #97 checksum parser checks do not constitute native browser visual/profile approval.
-- **Workflow autonomy/ACK separate:** reachable host workflow stores passed SQLite integrity while `runnerConfigured=false`; pending durable delivery records are not authenticated same-chat acknowledgements. [Draft PR #199](https://github.com/GOD13emad/ChatGPTRemoteCommander/pull/199) remains fail-closed pending Work OAuth/project ACL/real visible ACK. Do not assert ordinary chat auto-resume or enable generic Codex automation.
-- **Brain governance:** Saeid `BRAIN_R478.zip` historically passed eight member checks but is `INCOMPLETE`; that host is currently unreachable. Later independent audit deltas are **not** a replacement for an authoritative cumulative account-transfer-ready Brain. Preserve all current/historical sources and ignored user data until custody is reconciled.
-- **Open integrated gates:** (1) old GUI incident owner disposition; (2) Emad Windows native Desktop version drift and owner visual acceptance; (3) root-owned Linux CEF sandbox/profile continuity; (4) authenticated same-chat Work ACK and explicitly authorized bounded Runner; (5) trustworthy exact release asset verification plus owner-scoped candidate-first installation; (6) native all-host rollback and power-loss/soak; (7) cumulative Brain and closure. Do not fabricate a whole-project completion percentage.
+The new trusted native owner-pair restore path uses the ALREADY enrolled
+owner+Worker+tool policy in the existing SQLite registry, with fresh OS
+owner seat/SID recheck, current pinned mTLS/Tunnel identity, a verified
+native Worker key and revoked/rotated-key rejection. It reuses the same
+approved binding ID across Core restart, re-registers the short-lived
+signed Worker automatically from the previously approved fixed
+`worker.register` scope, and never opens a new Commander prompt on an
+ordinary direct tool request. A missing/invalid/revoked record fails
+closed; first-time enrollment still requires actual user action.
 
-## Authority, history and safe continuation
+This path is presently **source-only**: it is wired into the production
+Linux owner bootstrap and opt-in owner-pair stack, but has NOT been
+installed on the six live hosts, validated against a real owner OS
+session + ChatGPT authenticated current tool, or packaged as a qualified
+native persistent Administrator/root Windows service. Windows Native
+Core currently has no equivalent production persist resolver wired; the
+one-click source contract and fixed local Unix CLI are not a finished
+fleet cutover. NoPromote and reversible old routes remain in effect.
+## One-time owner authorization — latest owner decision 2026-12-06
 
-Older documents titled `PROJECT_BRAIN.md`, `PROJECT_CONTROL_STATE.md`, or `PROJECT_ENGINE_ROADMAP.md` contain dated historical "CURRENT" sections. **Their former CURRENT labels are historical, not instructions to run older scripts, revert the installed Core, or reset/clean development worktrees.** Preserve them as provenance. Private cumulative Brain archives, user browser state, tunnel credentials and raw machine traces intentionally remain outside public Git.
+This newer decision SUPERSEDES older requirements for a separate J01
+owner prompt on every normal Commander operation. Desired production UX:
+after installation, open ChatGPT or an authorized local/other AI client,
+select this host and choose ONE CLEAR Enable Commander Access action.
+No further Commander approval prompt per tool, conversation, app restart
+or OS reboot while the same host/client enrollment is valid.
 
-For present source changes: pin an exact PR commit and test it in an isolated development root; verify Windows/Linux hosted checks plus native host regressions; inspect release assets/signature/rollback and unchanged production route; require actual owner acceptance where relevant. No blind retry or uncertain GUI input replay. Never use `Win32_Product` inventory to audit Windows installations.
+The first-click consent must accurately disclose the local host/profile,
+trusted AI client, full host-user shell/files/GUI scope, optional
+Administrator/root service, persistence until revoked, and that compromise
+of the paired API credential can permit remote control. Owner consent
+must be real, recorded once, host-specific, revocable and visible in UI.
 
-**Next public technical milestone:** retain immutable Core `v0.10.20` and Browser `v0.8.1`; independently reconcile the unresolved native GUI input outcome on Emad Windows without replay, then qualify the exact combined Mesh/J01 development candidate `34ca8c69d482e9c1ac03dbdd7061cd45b0b86f0e` against native visual/profile continuity, owner-scoped installer/provenance and real rollback. Require authenticated Work same-chat ACK and verified fleet identity before a four-host release. Host Saeid is temporarily offline with cause **UNVERIFIED**; do not interpret its absence as a failing binary or attempt installation remotely. CI/isolated rollback PASS does not replace owner acceptance.
+The default practical path:
+1. Bind the real authenticated AI/Tunnel/API connection to the actual OS
+   owner and host profile ONCE. Existing HTTPS/mTLS/SSH credentials can
+   remain automatic transport internals, not repeated user ceremonies.
+   A random internet caller and a different/rotated client never inherit
+   the owner's grant.
+2. Persist one owner-approved tool policy in the existing V2GrantRegistry
+   across tool calls, conversations, software restarts and reboots until
+   owner revocation. Explicitly selected host-user tools run without
+   repeat J01 prompts. The existing batch worker policy already permits
+   one approval for multiple tools and operations; finish the missing
+   one-approval enrollment, persistence and revocation product wiring.
+   Keep the existing 24-hour Worker parent TTL and remaining per-session
+   restrictions until an explicitly reviewed persistent-owner profile
+   has been implemented and proven on an actual host; do not extend
+   existing short-lived grants implicitly.
+3. If the owner selects permanently elevated Full Access, use a properly
+   installed and permissioned Windows service or Linux system service.
+   Obtain the necessary native ADMINISTRATOR/root authorization at
+   INSTALL time. Operating-system UAC/polkit/sudo may require a separate
+   confirmation; Commander must not spoof, disable or auto-accept it.
+   The owner-approved service can then perform permitted actions
+   without asking for Commander consent on every command.
+4. Phone, Bluetooth, Windows Hello, WebAuthn and strong J01 exact-action
+   approval remain OPTIONAL higher-assurance modes, never a prerequisite
+   for headless servers, old PCs or normal single-click use.
+5. Owner can inspect and REVOKE persistent access and disable/remove the
+   elevated service; re-pairing requires new owner approval. Preserve
+   transport authentication, owner/host binding, revocation/audit and
+   OS filesystem/elevation controls automatically, not as popups.
+   External publishing, payment, unauthorized data disclosure and
+   unrelated irreversible effects are not blanket consented to merely
+   by host enrollment.
+
+Target acceptance: first owner setup once, then real current ChatGPT
+and authorized local AI invoke system_status, file, shell and GUI
+in multiple chats and after restart with ZERO repeat Commander approval
+prompts; separately prove an OS-authorized elevated service for selected
+Administrator/root actions; verify explicit revoke immediately denies
+new requests and can rollback the former installed route. Device input,
+certificate jargon or optional phone cannot be mandatory. Source-only implementation update: V2GrantRegistry.enrollPersistentOwnerPair
+now atomically commits the pinned parent Worker and explicit tool policy with
+ONE native owner approval. The signed internal worker.register can share
+that decision. Same-pair retries do not re-prompt, and the registry
+retains the grant until explicit revocation (or authenticated key change).
+This is not yet a qualified reboot-persistent product: the existing
+V2NativeOwnerSessionBindings intentionally expire after up to one hour
+and are cleared on restart; a separate verified durable owner-pair
+rehydration and native OS-approved Administrator/root service are required.
+No installed Core or Router has been promoted. NoPromote remains in force.
+
+This is
+ACCEPTED PRODUCT DIRECTION, not proof it is shipped; maintain NoPromote
+until the actual one-time mechanism and live-host installation pass.
+
+## Product-first execution priority — owner decision 2026-12-06
+
+**2026-12-09 owner priority / execution-lane checkpoint:** The developer/coordinator lane labeled **Emad** has **P0: rapid, genuine and reversible 0.12-family Cutover** of a real authenticated current ChatGPT connector, beginning with an owner-attended Emad Windows host and then Linux/fleet. This is a project role label, not a second human account or authority to bypass native OS consent. Execute the smallest dependency-ready full vertical slice rather than another cycle of preliminary scans. The current evidence/decision queue and complete historical contribution audit are in the single marked [Project Brain RC012 Emad fast-cutover checkpoint](PROJECT_BRAIN.md#rc012-emad-fast-cutover-p0-checkpoint--active-owner-priority-and-resumable-execution-2026-12-09), with reviewable PR #936 and independent security PR #942. This priority does **not** change the current development `0.12.0-dev.106` vs first planned Stable `v0.12.1`, one coordinated GitHub source, approval or release gates.
+
+The owner's accepted execution goal is a single **usable, unified Remote Commander product**, not an expanding count of commits, workflows, scanner passes, PRs or candidate versions. This decision directs execution order and testing cadence; it **does not waive** authenticated paired-client identity, OS administrator/root authorization at installation, revocation, actual live-host rollback, CodeOwner or release acceptance. Per-operation J01 is OPTIONAL by the newer one-time decision above.
+
+- **One writer and one source line.** Reuse the personal repository's existing coordinated RC012 integration PR and approved development root; preserve other contributors' dirty trees, exact provenance and historical commits. Do not start a parallel production implementation, new active branch, duplicate application, fleet installer or authority document merely to test one subsystem. Coordinate competing writers on the same root.
+- **Vertical minimum deliverable first.** On one owner-attended Windows Emad
+  profile execute real one-time pairing and durable tool approval, then
+  system_status, read_text and run_shell on the new ChatGPT ingress
+  across multiple actions/chats without another Commander prompt. Verify
+  revocation, signed/audited grants and rollback. For explicit Full
+  Access verify a properly native OS-approved persistent admin service;
+  then qualify same code on Linux and headless hosts. Synthetic proofs
+  or a healthy but unwired mTLS Tunnel are not acceptance.
+- **Security boundary, automatic not interactive.** The one-time host
+  approval is not valid for a different AI client, owner, key or host.
+  Use native OS elevation for privileged installation; never use a
+  fake J01 proof, auto-bypass UAC/sudo or grant anonymous access. Existing
+  J01 exact-action receipts remain an optional stronger setting.
+- **Batch by product behavior, not micro-fix.** Prioritize actual source wiring and a single end-to-end owner-host acceptance. Run focused local regressions while coding, but do not trigger repeated complete GitHub CI/installer/CodeQL on every small change. Freeze one coherent candidate and run exact-SHA hosted qualification/provenance/installer **once per materially changed integrated candidate**; targeted rerun only for evidenced environmental failures. Do not mistake a still-running workflow for accepted behavior.
+- **Operational cutover.** Keep legacy working routes and available rollback bundles until the new authenticated end-to-end path is verified on each host. Only then change that host's route and read back installed source, signed admission, authorized tool, boot/login continuity and rollback. Never assert a fleet FINAL from a hosted CI fixture, a healthy Native Core, an unbound profile, or the user's general go-ahead.
+- **Continuation contract.** At each new chat resume from this active authority plus the existing Project Brain/Notion P0 and current Git/host evidence; inspect only changed dependencies. Report verified product behavior, the single decisive remaining blocker and the next executable step. Avoid repeated whole-account or branch audits without a new dependency.
+
+Success means **a real owner approves one host/client profile once; permitted tools execute from ChatGPT and authorized local AI across multiple chats and restarts without recurring Commander prompts; explicitly installed native admin service operates with OS-approved privileges; and revoke/rollback work immediately**. This criterion applies before a Stable or Full Access claim, with the full required release gates below still mandatory.
+### Current vertical proof boundary — 2026-12-06
+
+The native-host J01 verification bridge and V2-registry atomic signed
+receipt implementation exist as source only, scoped to legacy GUI
+pointer/keyboard grant semantics. They require independently enrolled
+trusted credentials and a host-owned native context resolver. The bridge
+generates no approval and no Worker grant. The full signed public
+assertion receipt remains auditable after revocation, with no second
+permission DB. Locally tested synthetic ES256 evidence must never count
+as owner attendance, independent transaction display, real ChatGPT
+authorization, system_status approval or production cutover. The next actual product dependency is one persisted owner-approved
+client profile, the regular-tool multi-operation grant, and the OS
+service approved at installation when elevated Full Access is selected.
+The old J01 bridge is an optional strict-action assurance mode.
+## Required acceptance
+
+1. Inspect and reconcile every relevant active personal and organizational developer contribution by exact SHA/patch equivalence, retaining unique accepted security and functional changes. Preserve uncommitted changes and distinct history until verified replacement.
+2. Run exact-head Windows, Linux and headless CI, source/build/integration tests, official CodeQL with no suppressed real findings, and independent CODEOWNER/security review.
+3. Build from the latest **compatible, security-reviewed and pinned** dependencies; qualify Core, Browser/GUI, Control Center, transfer, installer/update/R157, one-time owner enrollment, optional G01/J01, authenticated private TLS, revocable signed Worker, Release Provenance and credential isolation.
+4. Verify authenticated installed profiles across all known authorized hosts, positive/negative access control, revocation, actual boot/login health and reversible recovery.
+5. Freeze exact approved source tree, build and attest matching Windows/Linux artifacts, publish and read back personal Stable v0.12.1 only when all required gates pass. Synchronize exact accepted artifacts to the organization afterward.
+
+The [release-train manifest](release-train-0.12.json) is the authoritative *machine-readable current state*; [Release Train 0.12](RELEASE_TRAIN_0.12.md) is the human-readable roadmap. Historical PRs/tags/CI receipts are not current install/update authority. Retire obsolete branches or pages only after all unique changes and evidence have been reconciled and removal cannot disrupt dependent systems; immutable Git history is not rewritten merely to reduce UI clutter.

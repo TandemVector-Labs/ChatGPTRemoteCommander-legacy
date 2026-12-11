@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
 
+// Standalone enrollment policy: no dependency on native runtime/status modules.
+export function verifyPrivilegedBrokerProof(proof, platform = process.platform) {
+  if (proof?.ok !== true || proof.action !== 'os.probe') return false;
+  if (platform === 'linux') return proof.root === true && proof.effectiveUid === 0;
+  if (platform === 'win32') return proof.isSystem === true && proof.sid === 'S-1-5-18';
+  return false;
+}
+
 export const CAPABILITY_SCHEMA_VERSION = 4;
 export const CAPABILITY_PROFILE_REVISION = 'capability-profile-r4';
 
@@ -91,10 +99,43 @@ export function deriveCapabilitySet(config = {}) {
   if (bool(wf.executionProfile?.persist)) out.add('workflow.execution_profile_persistence');
   const profile = config.capabilityProfile ?? {};
   const disabled = new Set(Array.isArray(profile.disabledCapabilities) ? profile.disabledCapabilities : []);
-  if (profile.tier === 'FULL_POWER' && profile.explicitlyAuthorized === true && !disabled.has('workflow.project_engine')) out.add('workflow.project_engine');
+  if ((profile.tier === 'FULL_POWER' || profile.tier === 'FULL_ACCESS') && profile.explicitlyAuthorized === true && !disabled.has('workflow.project_engine')) out.add('workflow.project_engine');
   if (config.autoUpdate?.enabled === true) out.add('lifecycle.auto_update');
   if (config.autoUpdate?.zeroDowntime === true) out.add('lifecycle.zero_downtime_update');
   return [...out].sort();
+}
+
+
+// RC-HYBRID-DUAL-AI-20261208: intent-only contract for the ONE Hybrid Router.
+// Capability profile is configuration, never a proof of current ChatGPT
+// identity, enrolled native owner, signed Worker scope, or OS authorization.
+// Consumers MUST use the central owner/client Broker before any effect.
+export function deriveHybridRouteIntent(config = {}) {
+  const profile = config?.capabilityProfile ?? {};
+  const rawTier = profile?.tier;
+  const tier = ['STANDARD', 'FULL_POWER', 'FULL_ACCESS'].includes(rawTier) ? rawTier : 'STANDARD';
+  const disabled = Array.isArray(profile?.disabledCapabilities) ? profile.disabledCapabilities : [];
+  const powerRequested = (tier === 'FULL_POWER' || tier === 'FULL_ACCESS')
+    && profile?.explicitlyAuthorized === true && config?.powerMode?.enabled === true;
+  const browserEligible = powerRequested && config?.powerMode?.browserControl?.enabled === true
+    && !disabled.includes('browser.background');
+  const workflowsRequested = browserEligible && config?.durableWorkflows?.enabled === true
+    && !disabled.includes('workflow.durable');
+  return Object.freeze({
+    contract: 'rc-hybrid-route-intent/1',
+    tier,
+    preferredBrowserRoute: browserEligible ? 'EXISTING_SAME_OWNER_VIA_BROKER' : 'OWNED_ISOLATED',
+    browserWorkflowsRequested: workflowsRequested,
+    backgroundFirst: true,
+    requireVerifiedCurrentAIClient: true,
+    requireNativeOwnerSession: true,
+    requireScopedSignedWorkerForEffects: true,
+    requireExactTargetAndRevocation: true,
+    nativeCredentialHandling: 'OWNER_OS_ONLY_NO_EXPORT',
+    foregroundPolicy: 'EXPLICIT_CURRENT_TARGET_ONLY',
+    effectiveSessionReuseGrant: false,
+    effectiveWorkflowGrant: false
+  });
 }
 
 export function normalizeCapabilityProfile(profile, config, { id = 'default', legacyExplicit = false } = {}) {
@@ -104,7 +145,7 @@ export function normalizeCapabilityProfile(profile, config, { id = 'default', le
     schemaVersion: CAPABILITY_SCHEMA_VERSION,
     revision: CAPABILITY_PROFILE_REVISION,
     id: typeof current.id === 'string' && current.id ? current.id : id,
-    tier: current.tier === 'FULL_POWER' || (current.tier == null && inferredFull) ? 'FULL_POWER' : 'STANDARD',
+    tier: current.tier === 'FULL_ACCESS' ? 'FULL_ACCESS' : current.tier === 'FULL_POWER' || (current.tier == null && inferredFull) ? 'FULL_POWER' : 'STANDARD',
     explicitlyAuthorized: current.explicitlyAuthorized === true || (current.explicitlyAuthorized == null && legacyExplicit && inferredFull),
     persistAcrossUpdates: current.persistAcrossUpdates !== false,
     autoEnableNewCapabilities: current.autoEnableNewCapabilities === true || (current.autoEnableNewCapabilities == null && inferredFull),
@@ -116,19 +157,32 @@ export function normalizeCapabilityProfile(profile, config, { id = 'default', le
 }
 
 export function mergeConfigDefaults(defaultConfig, existingConfig) {
-  const next = clone(defaultConfig);
-  const existing = clone(existingConfig);
+  // Use Map rather than writing arbitrary persisted keys to object properties.
+  // Object.fromEntries produces data properties, never prototype setters.
+  const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
+  const safeCopy = value => {
+    if (Array.isArray(value)) return value.map(safeCopy);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value)
+        .filter(([key]) => !forbidden.has(key))
+        .map(([key, nested]) => [key, safeCopy(nested)]));
+    }
+    return value;
+  };
   const merge = (target, source) => {
-    for (const [key, value] of Object.entries(source ?? {})) {
-      if (value && typeof value === 'object' && !Array.isArray(value) && target[key] && typeof target[key] === 'object' && !Array.isArray(target[key])) {
-        merge(target[key], value);
+    const result = new Map(Object.entries(target));
+    for (const [key, value] of Object.entries(source)) {
+      const previous = result.get(key);
+      if (value && typeof value === 'object' && !Array.isArray(value) &&
+          previous && typeof previous === 'object' && !Array.isArray(previous)) {
+        result.set(key, merge(previous, value));
       } else {
-        target[key] = clone(value);
+        result.set(key, value);
       }
     }
+    return Object.fromEntries(result);
   };
-  merge(next, existing);
-  return next;
+  return merge(safeCopy(clone(defaultConfig)), safeCopy(clone(existingConfig)));
 }
 
 export function migrateCapabilityConfig({
@@ -136,6 +190,9 @@ export function migrateCapabilityConfig({
   existingConfig = null,
   profileId = 'default',
   requestPower = false,
+  requestFullAccess = false,
+  nativeBrokerProof = null,
+  nativeBrokerPlatform = process.platform,
   requestStandard = false,
   requestGui = undefined,
   continuationDefaults = true,
@@ -144,11 +201,14 @@ export function migrateCapabilityConfig({
   enableCapabilities = []
 }) {
   if (!defaultConfig || typeof defaultConfig !== 'object' || Array.isArray(defaultConfig)) throw new Error('CAPABILITY_DEFAULT_CONFIG_REQUIRED');
-  if (requestPower && requestStandard) throw new Error('CAPABILITY_MODE_CONFLICT');
+  if ([requestPower, requestStandard, requestFullAccess].filter(Boolean).length > 1) throw new Error('CAPABILITY_MODE_CONFLICT');
+  if (requestFullAccess && !verifyPrivilegedBrokerProof(nativeBrokerProof, nativeBrokerPlatform)) {
+    throw new Error('FULL_ACCESS_NATIVE_BROKER_PROOF_REQUIRED');
+  }
   const hadExisting = !!existingConfig;
   const existing = existingConfig ? clone(existingConfig) : {};
   const prior = normalizeCapabilityProfile(existing.capabilityProfile, existing, { id: profileId, legacyExplicit: hadExisting });
-  const preserveExplicit = hadExisting && prior.tier === 'FULL_POWER' && prior.explicitlyAuthorized === true && prior.persistAcrossUpdates === true && !requestStandard;
+  const preserveExplicit = hadExisting && (prior.tier === 'FULL_POWER' || prior.tier === 'FULL_ACCESS') && prior.explicitlyAuthorized === true && prior.persistAcrossUpdates === true && !requestStandard;
   // Standard authorization is a persisted restriction, never authority to
   // restore stale Power flags. Legacy partial profiles without an explicit tier
   // retain their existing scope; a new requestPower still takes precedence.
@@ -194,7 +254,7 @@ export function migrateCapabilityConfig({
   next.durableWorkflows.projectBrain ??= {};
   next.durableWorkflows.executionProfile ??= {};
 
-  const enableFull = requestPower || preserveExplicit;
+  const enableFull = requestPower || requestFullAccess || preserveExplicit;
   if (enableFull) {
     const on = cap => !disabled.has(cap);
     next.powerMode.enabled = true;
@@ -284,17 +344,22 @@ export function migrateCapabilityConfig({
     }
   }
 
-  const explicit = requestPower || requestStandard ? true : prior.explicitlyAuthorized;
+  const explicit = requestPower || requestStandard || requestFullAccess ? true : prior.explicitlyAuthorized;
   next.capabilityProfile = normalizeCapabilityProfile({
     ...prior,
     id: profileId,
-    tier: enableFull ? 'FULL_POWER' : 'STANDARD',
+    tier: requestFullAccess || (preserveExplicit && prior.tier === 'FULL_ACCESS' && !requestPower) ? 'FULL_ACCESS' : enableFull ? 'FULL_POWER' : 'STANDARD',
     explicitlyAuthorized: explicit,
     persistAcrossUpdates: true,
     autoEnableNewCapabilities: enableFull,
     disabledCapabilities: [...disabled].sort(),
-    source: requestPower || requestStandard ? 'explicit-user-authorization' : prior.source
+    source: requestFullAccess ? 'native-broker-verified-enrollment' : requestPower || requestStandard ? 'explicit-user-authorization' : prior.source
   }, next, { id: profileId, legacyExplicit: hadExisting });
+  // This is only a ROUTING PREFERENCE. The effective owner-profile and
+  // workflow permissions stay false until the independent native Broker
+  // admits the current owner, current AI client, scope and signed Worker.
+  next.powerMode.browserControl.requestedRoutePreference =
+    deriveHybridRouteIntent(next).preferredBrowserRoute;
 
   return {
     config: next,
@@ -312,10 +377,12 @@ export function compareCapabilityState(expectedConfig, actualConfig) {
   const actual = new Set(actualProfile.grantedCapabilities);
   const missing = [...expected].filter(x => !actual.has(x)).sort();
   const unexpected = [...actual].filter(x => !expected.has(x)).sort();
+  const tiers = { STANDARD: 0, FULL_POWER: 1, FULL_ACCESS: 2 };
+  const tierRegression = tiers[actualProfile.tier] < tiers[expectedProfile.tier];
   return {
-    ok: missing.length === 0,
-    regression: missing.length > 0,
-    code: missing.length ? 'CONFIG_REGRESSION' : 'OK',
+    ok: missing.length === 0 && !tierRegression,
+    regression: missing.length > 0 || tierRegression,
+    code: missing.length ? 'CONFIG_REGRESSION' : tierRegression ? 'ACCESS_TIER_REGRESSION' : 'OK',
     expectedTier: expectedProfile.tier,
     actualTier: actualProfile.tier,
     missing,

@@ -1,0 +1,26 @@
+{
+  "name": "remote-commander-unified",
+  "version": "0.12.0-dev.122",
+  "private": true,
+  "productName": "Remote Commander",
+  "main": "main.cjs",
+  "scripts": {
+    "build:linux": "electron-builder --linux deb --publish never",
+    "build:win": "electron-builder --win --x64 --dir --publish never && electron-builder --win nsis --x64 --prepackaged ../../dist/unified/win-unpacked --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.3.0",
+    "electron-builder": "26.18.1",
+    "playwright-core": "1.65.0"
+  },
+  "description": "Cross-platform Remote Commander pilot with source-pinned isolated Core",
+  "author": "Aliakbar Emadoddin <94546844+GOD13emad@users.noreply.github.com>",
+  "homepage": "https://github.com/GOD13emad/ChatGPTRemoteCommander",
+  "overrides": {
+    "minimatch@>=7.0.0 <11.0.1": "11.0.10",
+    "glob": "14.0.7",
+    "@electron/asar": "4.3.4",
+    "cross-spawn": "7.1.2",
+    "tar@>=7.0.0 <8.1.2": "8.1.2"
+  }
+}

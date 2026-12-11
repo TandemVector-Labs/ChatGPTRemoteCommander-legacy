@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import base64, json, os, sys, time, select
+import base64, json, os, pwd, re, stat, sys, time, select
 import gi
 gi.require_version('Gio','2.0')
 gi.require_version('GLib','2.0')
@@ -13,8 +13,21 @@ MUTTER_DEST='org.gnome.Mutter.RemoteDesktop'
 MUTTER_PATH='/org/gnome/Mutter/RemoteDesktop'
 MUTTER_IFACE='org.gnome.Mutter.RemoteDesktop'
 MUTTER_SESSION_IFACE='org.gnome.Mutter.RemoteDesktop.Session'
-TOKEN_PATH=os.path.join(os.environ.get('XDG_CONFIG_HOME',os.path.expanduser('~/.config')),'chatgpt-remote-commander','gui-extension-token')
-GLOBAL_STOP=os.path.join(os.environ.get('XDG_STATE_HOME',os.path.expanduser('~/.local/state')),'chatgpt-remote-commander','GUI_STOP')
+# The same OS account authority used by KDE/InputCapture owns these
+# native GUI credentials and stop receipts. Ambient XDG/HOME is not a path
+# selector; a mismatch denies input rather than moving to a second journal.
+OWNER_HOME=pwd.getpwuid(os.getuid()).pw_dir
+OWNER_CONFIG=os.path.join(OWNER_HOME,'.config')
+OWNER_STATE=os.path.join(OWNER_HOME,'.local','state')
+TOKEN_PATH=os.path.join(OWNER_CONFIG,'chatgpt-remote-commander','gui-extension-token')
+GLOBAL_STOP=os.path.join(OWNER_STATE,'chatgpt-remote-commander','GUI_STOP')
+PROJECT_STOP=os.path.join(os.path.realpath(os.path.dirname(__file__)),'..','var','GUI_STOP')
+
+def owner_environment_valid():
+    return (os.path.isabs(OWNER_HOME) and OWNER_HOME != '/'
+            and (os.environ.get('HOME') in (None,OWNER_HOME))
+            and (os.environ.get('XDG_CONFIG_HOME') in (None,OWNER_CONFIG))
+            and (os.environ.get('XDG_STATE_HOME') in (None,OWNER_STATE)))
 OPERATION_TIMEOUT_S=6.0
 
 class GuiFailure(Exception):
@@ -26,15 +39,27 @@ def remaining_ms(deadline, cap=2500):
     left=int((deadline-time.monotonic())*1000)
     if left <= 0: fail('GUI_OPERATION_TIMEOUT')
     return max(1,min(cap,left))
+def stop_marker_exists(marker):
+    # A dangling symlink or unreadable local STOP marker is a stop state.
+    try:
+        os.lstat(marker)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
 def stopped(req=None):
-    if os.path.exists(GLOBAL_STOP): return True
+    if not owner_environment_valid(): return True
+    if stop_marker_exists(GLOBAL_STOP): return True
     p=req.get('stopFile') if isinstance(req,dict) else None
-    return isinstance(p,str) and p.endswith('/var/GUI_STOP') and os.path.exists(p)
+    return isinstance(p,str) and os.path.normpath(p)==os.path.normpath(PROJECT_STOP) and stop_marker_exists(PROJECT_STOP)
 def check(req, deadline):
     if stopped(req): fail('GUI_LOCAL_STOP')
     if time.monotonic() >= deadline: fail('GUI_OPERATION_TIMEOUT')
 
 def token():
+    if not owner_environment_valid(): return None
     try:
         with open(TOKEN_PATH,'r',encoding='utf-8') as f: value=f.read().strip()
         if len(value)<32: raise ValueError()
@@ -288,6 +313,14 @@ def handle_input(req):
         if action=='click' and e.code=='GUI_FOREGROUND_OR_GEOMETRY_CHANGED':
             return {'ok':False,'error':e.code,'effect':'NOT_APPLIED','phase':'PRE_DISPATCH_GUARD'}
         raise
+    # Validate click coordinates before constructing a Mutter input session or
+    # dispatching any pointer event. This exact error is provably NOT_APPLIED.
+    if action=='click':
+        try: guarded_click_point=point(req,observed)
+        except GuiFailure as e:
+            if e.code=='GUI_POINT_OUTSIDE_MONITOR':
+                return {'ok':False,'error':e.code,'effect':'NOT_APPLIED','phase':'PRE_DISPATCH_GUARD'}
+            raise
     with MutterInput(req,deadline) as rd:
         if action=='move': move_to(req,rd,point(req,observed),deadline); return {'ok':True,'backend':'mutter-remote-desktop'}
         if action=='moveRelative': rd.move(req['dx'],req['dy']); return {'ok':True,'backend':'mutter-remote-desktop'}
@@ -295,7 +328,7 @@ def handle_input(req):
             steps=max(1,round(abs(float(req['delta']))/120)); steps=steps if float(req['delta'])>0 else -steps
             rd.scroll(bool(req.get('horizontal')),steps); return {'ok':True,'backend':'mutter-remote-desktop'}
         if action=='click':
-            move_to(req,rd,point(req,observed),deadline); code=button_code(req.get('button'))
+            move_to(req,rd,guarded_click_point,deadline); code=button_code(req.get('button'))
             for i in range(int(req.get('clicks',1))):
                 check(req,deadline); rd.button(code,True)
                 try: rd.button(code,False)
@@ -376,10 +409,37 @@ def jpeg_rgba_self_test():
     ok,data,mime,encoded=encode_pixbuf(pix,'jpeg',75)
     return bool(ok and mime=='image/jpeg' and not encoded.get_has_alpha() and data[:2]==b'\xff\xd8' and data[-2:]==b'\xff\xd9')
 
+def trusted_screenshot_file(path):
+    # The GNOME extension creates shot-UUID.png under the private GLib runtime directory.
+    # An extension response must not authorize reading or deleting any other file.
+    if not isinstance(path,str) or not os.path.isabs(path):
+        return False
+    if not re.fullmatch(r'shot-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}[.]png',os.path.basename(path)):
+        return False
+    try:
+        runtime=GLib.get_user_runtime_dir()
+        if not isinstance(runtime,str) or not os.path.isabs(runtime):
+            return False
+        runtime=os.path.normpath(runtime)
+        app=os.path.join(runtime,'chatgpt-remote-commander')
+        directory=os.path.join(app,'gui')
+        if os.path.dirname(path)!=directory:
+            return False
+        for folder in (runtime,app,directory):
+            st=os.lstat(folder)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode & 0o077:
+                return False
+        st=os.lstat(path)
+        return stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid()
+    except (OSError,ValueError,TypeError):
+        return False
+
 def convert_screenshot(req,result):
     path=result.get('path')
+    if not trusted_screenshot_file(path):
+        return guierr('GUI_CAPTURE_FILE_UNTRUSTED')
     try:
-        if not isinstance(path,str) or not os.path.isfile(path): return guierr('GUI_CAPTURE_FILE_MISSING')
+        if stopped(req): return guierr('GUI_LOCAL_STOP')
         pix=GdkPixbuf.Pixbuf.new_from_file(path); max_width=max(320,min(1920,int(req.get('maxWidth',1600))))
         if pix.get_width()>max_width:
             width=max_width; height=max(1,round(pix.get_height()*width/pix.get_width())); pix=pix.scale_simple(width,height,GdkPixbuf.InterpType.BILINEAR)
@@ -388,10 +448,11 @@ def convert_screenshot(req,result):
         if not ok: return guierr('GUI_IMAGE_ENCODE_FAILED')
         limit=max(262144,min(4194304,int(req.get('maxBytes',2097152))))
         if len(data)>limit: return guierr('GUI_IMAGE_BYTE_LIMIT')
+        if stopped(req): return guierr('GUI_LOCAL_STOP')
         return {'ok':True,'data':base64.b64encode(data).decode('ascii'),'mimeType':mime,'width':encoded.get_width(),'height':encoded.get_height(),'snapshot':result.get('snapshot'),'capturedAt':result.get('capturedAt')}
     except Exception: return guierr('GUI_IMAGE_ENCODE_FAILED')
     finally:
-        if isinstance(path,str):
+        if trusted_screenshot_file(path):
             try: os.unlink(path)
             except OSError: pass
 
@@ -401,16 +462,23 @@ def handle(req):
     action=req.get('action')
     if action=='status':
         ext=invoke_extension(req,3000)
+        if stopped(req): return guierr('GUI_LOCAL_STOP')
         if not ext.get('ok'): return {'ok':True,'available':False,'backend':'gnome-mutter-remote-desktop','reason':ext.get('error','GUI_GNOME_EXTENSION_UNAVAILABLE'),'screens':[]}
         rd=mutter_capabilities(); caps=dict(ext.get('capabilities') or {}); caps['mouse']=rd['available']; caps['keyboard']=rd['available']
         ext.update({'available':bool(ext.get('available',True) and rd['available']),'backend':'gnome-mutter-remote-desktop','inputTransport':'org.gnome.Mutter.RemoteDesktop','mutterRemoteDesktop':rd,'capabilities':caps})
+        if stopped(req): return guierr('GUI_LOCAL_STOP')
         return ext
     if action in {'move','moveRelative','scroll','click','drag','typeText','keyPress'}:
         try: return handle_input(req)
         except GuiFailure as e: return guierr(e.code)
         except Exception: return guierr('GUI_MUTTER_REMOTE_DESKTOP_FAILED')
     r=invoke_extension(req,6000)
-    if action=='screenshot' and r.get('ok'): return convert_screenshot(req,r)
+    if action=='screenshot' and r.get('ok'):
+        r=convert_screenshot(req,r)
+    # Never disclose observation results after local STOP; preserve receipts
+    # for already-dispatched mutations. Screenshot cleanup still runs.
+    if action in {'cursor','listWindows','screenshot','guard'} and stopped(req):
+        return guierr('GUI_LOCAL_STOP')
     return r
 
 def main():

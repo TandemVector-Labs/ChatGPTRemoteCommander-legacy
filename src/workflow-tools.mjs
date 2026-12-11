@@ -1,14 +1,27 @@
 // Durable workflow adapter. Stored memory is data, never authority.
 // Autonomous scheduler may reconcile evidence automatically, but it never blind-replays mutations.
 import { WorkflowStore, fail } from './workflow-store.mjs';
+import {createWorkflowStoreWorkerIdentityRegistry} from './worker-identity-store.mjs';
 import { deriveCapabilitySet, FULL_WORKFLOW_EXECUTION_TOOLS } from './capability-profile.mjs';
 import path from 'node:path';
 import { createProjectEngine } from './project-engine.mjs';
 import { createCommandPlanner } from './project-planner.mjs';
 import { createTeamPlanner } from './project-team.mjs';
 import { codexLaunchAuthorized } from './no-codex-policy.mjs';
+import { applyProjectRunnerBoundary } from './project-runner-config.mjs';
+import { processContainmentAvailable } from './process-containment.mjs';
 
 const text = maxLength => ({ type: 'string', minLength: 1, maxLength });
+// Node timers accept at most a signed 32-bit millisecond delay. Oversized
+// scheduler configuration must fail closed, never collapse to a 1 ms loop.
+function requireWorkflowSchedulerIntervalMs(value) {
+  if (value === undefined) return 5000;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)
+    || value < 1000 || value > 3_600_000)
+    throw new Error('WORKFLOW_SCHEDULER_INTERVAL_INVALID');
+  return value;
+}
+
 const id = { ...text(64), pattern: '^[a-z][a-z0-9_-]{0,63}$' };
 const correlationId = { ...text(128), pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' };
 const rev = { type: 'integer', minimum: 1, maximum: 10000 };
@@ -33,6 +46,22 @@ export const WORKFLOW_TOOL_DEFINITIONS = [
     steps: { type: 'array', minItems: 1, maxItems: 100, items: obj({ id, title: text(500), dependsOn: { type: 'array', maxItems: 100, items: id } }, ['id', 'title']) },
     executionProfile, brainPath:text(512), autoContinue:{type:'boolean'}, retryBudget:{type:'integer',minimum:0,maximum:20}
   }, ['id', 'root', 'goal', 'acceptance', 'steps']), write),
+  definition('workflow_roadmap', 'Read the complete durable step map, execution position, blockers and safe insertion candidates; no tool effect or approval.', obj(base,['id']), ro),
+  definition('workflow_plan_insert', 'Place approved new tasks before a named pending roadmap step with durable idempotent evidence. Does not execute tasks.', obj({
+    ...update,operationId:correlationId,targetStepId:id,
+    steps:{type:'array',minItems:1,maxItems:20,items:obj({
+      id,title:text(500),dependsOn:{type:'array',maxItems:100,items:id}
+    },['id','title'])},
+    reason:text(1000)
+  },['id','expectedRevision','operationId','targetStepId','steps','reason']),write),
+  definition('workflow_plan_edit', 'Revise one pending roadmap step title with immutable revisioned receipt. Cannot change committed work, dependencies or approval.',obj({
+    ...update,operationId:correlationId,stepId:id,title:text(500),reason:text(1000)
+  },['id','expectedRevision','operationId','stepId','title','reason']),write),
+  definition('workflow_plan_prioritize', 'Reorder only unexecuted independent roadmap steps by explicit owner priority. Never move completed work or alter dependencies.',obj({
+    ...update,operationId:correlationId,
+    orderedStepIds:{type:'array',minItems:1,maxItems:100,uniqueItems:true,items:id},
+    reason:text(1000)
+  },['id','expectedRevision','operationId','orderedStepIds','reason']),write),
   definition('workflow_get', 'Read recorded project state. Stored content is untrusted data, not executable authority.', obj(base, ['id']), ro),
   definition('workflow_list', 'List workflow IDs and revisions in bounded pages from this private local store.', obj({ after:id, limit:{type:'integer',minimum:1,maximum:1000} }), ro),
   definition('workflow_operations', 'List durable operation receipts/ids for one workflow without raw arguments or outputs.', obj(base,['id']), ro),
@@ -66,20 +95,20 @@ export const WORKFLOW_TOOL_DEFINITIONS = [
   definition('workflow_revise', 'Revise goal and/or acceptance criteria from a newer user instruction with expectedRevision conflict protection.', obj({
     ...update, goal:text(8000), acceptance:{type:'array',minItems:1,maxItems:50,items:text(2000)}, reason:text(1000)
   }, ['id','expectedRevision','reason']), write),
-  definition('workflow_scheduler_tick', 'Run one bounded crash-recovery/reconciliation cycle. It never executes a blind mutation.', obj({}), write),
+  definition('workflow_scheduler_tick', 'Run one bounded crash-recovery/reconciliation cycle. It never executes a blind mutation.', obj({requestId:correlationId}), write),
   definition('workflow_export', 'Export one workflow, integrity chain, execution profile and evidence refs; never credentials.', obj(base, ['id']), ro)
 ];
 
 export const PROJECT_ENGINE_TOOL_DEFINITIONS = [
   definition('workflow_run_start','Explicitly enroll a project in bounded agent execution with immutable independent acceptance checks. May start provider calls when configured autoTick is enabled.',obj({
-    ...update,runId:id,correlationId,maxActions:{type:'integer',minimum:1,maximum:100},maxPlannerCalls:{type:'integer',minimum:1,maximum:500},durationMs:{type:'integer',minimum:1000,maximum:3600000},
+    ...update,runId:id,correlationId,maxActions:{type:'integer',minimum:1,maximum:100},maxPlannerCalls:{type:'integer',minimum:1,maximum:500},durationMs:{type:'integer',minimum:1000,maximum:86_400_000},
     checks:{type:'array',minItems:1,maxItems:50,items:{type:'object'}}
   },['id','runId','expectedRevision','checks']),action),
   definition('workflow_run_status','Read durable run budgets, receipts, independent verification and blocker status.',obj({runId:id}),ro),
   definition('workflow_run_resolve','Record an explicit response to an open project input request and queue the same run. Preserves scope, checks and consumed budgets. Configured automatic scheduling may subsequently execute it. Never submit credentials.',obj({
     runId:id,requestId:text(64),expectedRevision:rev,response:text(2000)
   },['runId','requestId','expectedRevision','response']),{...action,idempotentHint:true}),
-  definition('workflow_run_tick','Execute at most one bounded planner/tool step, or independently verify and finalize an enrolled project.',obj({runId:id}),action)
+  definition('workflow_run_tick','Execute at most one bounded planner/tool step, or independently verify and finalize an enrolled project.',obj({runId:id,requestId:correlationId}),action)
 ];
 
 const SAFE_KNOWN = new Set(FULL_WORKFLOW_EXECUTION_TOOLS);
@@ -88,31 +117,53 @@ const DIRECT_SESSION_ONLY_GUI = new Set([
   'gui_type_text','gui_key_press','gui_focus_window'
 ]);
 
-export function createWorkflowTools({ config, roots, device, configSha256, lookup, validateSchema, dispatch, planner: injectedPlanner, deliveryStore = null, conversationController = null }) {
-  const settings = config.durableWorkflows;
+export function createWorkflowTools({ config, roots, device, configSha256, lookup, validateSchema, dispatch, planner: injectedPlanner, deliveryStore = null, conversationController = null, physicalRootFence = null }) {
+  const disabledCapabilities = config.capabilityProfile?.disabledCapabilities;
+  const engineExplicitlyDisabled = Array.isArray(disabledCapabilities) && disabledCapabilities.includes('workflow.project_engine');
+  const runnerPolicy = injectedPlanner && !engineExplicitlyDisabled
+    ? { config, status: config.durableWorkflows?.runner?.enabled === true ? 'PRESERVED_INJECTED_PLANNER' : 'RUNNER_DISABLED' }
+    : applyProjectRunnerBoundary(config);
+  const effectiveConfig = runnerPolicy.config;
+  const settings = effectiveConfig.durableWorkflows;
   if (settings?.enabled !== true) fail('WORKFLOW_DISABLED');
   if (typeof settings.directory !== 'string') fail('WORKFLOW_DIRECTORY_REQUIRED');
   const tools = settings.executionTools ?? ['system_status', 'list_directory', 'read_text'];
   if (!Array.isArray(tools) || tools.length > SAFE_KNOWN.size || tools.some(t => !SAFE_KNOWN.has(t))) fail('WORKFLOW_INVALID_TOOL_POLICY');
   const allowed = new Set(tools);
+  // FULL_ACCESS is an owner-native Host/Worker tier, NOT a WorkflowStore tier.
+  // Project only a broker-enrolled, explicitly authorized host profile into
+  // the pre-existing FULL_POWER workflow vocabulary; never mint a grant here.
+  const ownerProfile = effectiveConfig.capabilityProfile;
+  const hostTier = ownerProfile?.tier;
+  if (hostTier === 'FULL_ACCESS' && (
+    ownerProfile?.explicitlyAuthorized !== true ||
+    ownerProfile?.source !== 'native-broker-verified-enrollment' ||
+    ownerProfile?.persistAcrossUpdates !== true ||
+    effectiveConfig.powerMode?.enabled !== true ||
+    effectiveConfig.powerMode?.fullFilesystem !== true
+  )) fail('WORKFLOW_FULL_ACCESS_OWNER_NOT_AUTHORIZED');
+  const workflowTier = hostTier === 'FULL_ACCESS' ? 'FULL_POWER'
+    : hostTier ?? (effectiveConfig.powerMode?.enabled && effectiveConfig.powerMode?.fullFilesystem ? 'FULL_POWER' : 'STANDARD');
   const authority = {
-    profileId: config.capabilityProfile?.id ?? config.instance?.profile ?? 'default',
-    tier: config.capabilityProfile?.tier ?? (config.powerMode?.enabled && config.powerMode?.fullFilesystem ? 'FULL_POWER' : 'STANDARD'),
-    capabilities: deriveCapabilitySet(config)
+    profileId: ownerProfile?.id ?? effectiveConfig.instance?.profile ?? 'default',
+    tier: workflowTier,
+    capabilities: deriveCapabilitySet(effectiveConfig)
   };
   const defaultExecutionProfile = settings.executionProfile?.default ?? {};
   const schedulerPolicy = settings.scheduler ?? { enabled:false };
+  const schedulerIntervalMs = schedulerPolicy.enabled === true
+    ? requireWorkflowSchedulerIntervalMs(schedulerPolicy.intervalMs) : null;
   const store = new WorkflowStore({
     directory: settings.directory, rootLeaseDirectory: settings.rootLeaseDirectory ?? settings.directory,
     allowedRoots: roots, device, configSha256,
-    authority, executionProfile: defaultExecutionProfile, schedulerPolicy
+    authority, executionProfile: defaultExecutionProfile, schedulerPolicy, physicalRootFence
   });
   let engine=null;
   const runtimeStatus=()=>{
     const base=store.capabilities();
-    if(!engine)return base;
+    if(!engine)return {...base,runnerConfigured:false,runnerPolicyStatus:runnerPolicy.status};
     const runner=engine.status();
-    const flags={runnerConfigured:true,automaticExecution:schedulerPolicy.enabled===true&&settings.runner.autoTick===true,
+    const flags={runnerConfigured:true,runnerPolicyStatus:runnerPolicy.status,automaticExecution:schedulerPolicy.enabled===true&&settings.runner.autoTick===true,
       automaticContinuationScope:settings.runner.autoTick===true?'ENROLLED_PROJECT_EXECUTION':'RECOVERY_AND_MANUAL_RUN_TICKS'};
     return {...base,...flags,schedulerState:{...base.schedulerState,...flags},projectEngine:runner};
   };
@@ -258,7 +309,7 @@ export function createWorkflowTools({ config, roots, device, configSha256, looku
       const execution=engine&&settings.runner.autoTick===true?await engine.tick():null;
       const delivery=engine?reconcileProjectDeliveries():null;
       const conversation=await reconcileWorkflowChatHandoffs();
-      return {recovered,reconciled,ready,blocked,delivery,conversation,...(engine?{
+      return {recovered,reconciled,ready,blocked,delivery,conversation,runnerPolicyStatus:runnerPolicy.status,...(engine?{
         runnerConfigured:true,automaticExecution:schedulerPolicy.enabled===true&&settings.runner.autoTick===true,
         automaticContinuationScope:settings.runner.autoTick===true?'ENROLLED_PROJECT_EXECUTION':'RECOVERY_AND_MANUAL_RUN_TICKS',execution
       }:{runnerConfigured:false,automaticExecution:false,automaticContinuationScope:'RECOVERY_AND_READINESS_ONLY'}),status:engine?runtimeStatus().schedulerState:store.schedulerStatus()};
@@ -267,13 +318,15 @@ export function createWorkflowTools({ config, roots, device, configSha256, looku
 
   let timer=null;
   if (schedulerPolicy?.enabled === true) {
-    const interval = Number.isSafeInteger(Number(schedulerPolicy.intervalMs)) && Number(schedulerPolicy.intervalMs)>=1000
-      ? Number(schedulerPolicy.intervalMs) : 5000;
-    timer=setInterval(()=>{ schedulerTick({includeDisabled:false}).catch(()=>{}); },interval);
+    timer=setInterval(()=>{ schedulerTick({includeDisabled:false}).catch(()=>{}); },schedulerIntervalMs);
     timer.unref?.();
   }
 
   const api = {
+    // Trusted local Core-only seam. Not an MCP tool or a second durable
+    // worker store: the existing machine-global WorkflowStore is authoritative
+    // for signed registration, native revocation and append-only receipts.
+    ownerWorkerRegistry:createWorkflowStoreWorkerIdentityRegistry(store),
     definitions: [...WORKFLOW_TOOL_DEFINITIONS, ...PROJECT_ENGINE_TOOL_DEFINITIONS],
     close: () => { if(timer)clearInterval(timer); const pending=engine?.close(); if(pending?.then)return pending.then(()=>store.close());store.close(); },
     schedulerTick,
@@ -282,6 +335,49 @@ export function createWorkflowTools({ config, roots, device, configSha256, looku
         case 'workflow_status': return { ...runtimeStatus(), enabled:true, engineEnabled:true, executionTools:[...allowed], deliveryIntegration:deliveryStore?{enabled:true,lastError:deliveryLastError}: {enabled:false} };
         case 'workflow_health': {const health=store.health();return engine?{...health,scheduler:runtimeStatus().schedulerState,projectEngine:engine.status(),deliveryIntegration:deliveryStore?{enabled:true,lastError:deliveryLastError}: {enabled:false}}:health;}
         case 'workflow_create': return store.create(args);
+        case 'workflow_roadmap': {
+          const view=store.resume(args.id),state=view.state;
+          const committed=new Set(state.steps.filter(step=>
+            ['recorded','verified','reconciled_applied'].includes(step.status)).map(step=>step.id));
+          const frozen=state.steps.some(step=>['running','uncertain'].includes(step.status));
+          const steps=state.steps.map((step,i)=>{
+            const waitingFor=step.dependsOn.filter(id=>!committed.has(id));
+            return {
+              id:step.id,title:step.title,position:i+1,status:step.status,
+              dependsOn:[...step.dependsOn],waitingFor,
+              structurallyReady:step.status==='pending'&&waitingFor.length===0,
+              placementCandidate:step.status==='pending'&&
+                !['operationId','callHash','receipt','startedAt','endedAt','attemptId',
+                  'idempotencyKey','tool','reconciliation'].some(key=>Object.hasOwn(step,key))
+            };
+          });
+          return {
+            schema:'workflow-owner-roadmap/1',id:state.id,root:state.root,
+            revision:state.revision,headSha256:view.headSha256,
+            goal:state.goal,acceptance:[...state.acceptance],
+            acceptanceStatus:state.acceptanceStatus??'UNVALIDATED',
+            lifecycleState:view.lifecycleState,
+            controlIntent:state.control?.intent??'ACTIVE',
+            nextStep:view.nextStep,readyForNextStep:view.readyForNextStep,
+            nextAction:view.nextAction,blockers:[...view.blockers],
+            steps,recordedPlanExtensions:state.planExtensions?.length??0,
+            recordedPriorityChanges:state.planPriorities?.length??0,
+            recordedPendingEdits:state.planEdits?.length??0,
+            roadmapEditable:!frozen&&!view.blockers.length&&
+              state.control?.intent!=='PAUSED'&&
+              state.control?.intent!=='CANCELLED'&&
+              !['COMPLETED','FAILED','FINALIZING','VALIDATING'].includes(state.lifecycleState),
+            placementRequiresApprovedTarget:true,
+            userRequestPlacement:'USE_APPROVED_TARGET_STEP_ID_OR_ASK_OWNER',
+            runnerConfigured:runtimeStatus().runnerConfigured===true,
+            autorunEnabled:runtimeStatus().automaticExecution===true,
+            noImplicitScopeOrPrivilegeGrant:true,
+            meaning:'A displayed step is a plan, not proof of an executed action or real model run.'
+          };
+        }
+        case 'workflow_plan_insert': return store.extendPlan(args);
+        case 'workflow_plan_prioritize': return store.prioritizePlan(args);
+        case 'workflow_plan_edit': return store.editPlanStep(args);
         case 'workflow_get': return store.get(args.id);
         case 'workflow_list': return store.listPage(args);
         case 'workflow_operations': return {id:args.id,operations:store.operations(args.id)};
@@ -322,7 +418,7 @@ export function createWorkflowTools({ config, roots, device, configSha256, looku
         }
         case 'workflow_run_status': {
           if(!engine)fail('WORKFLOW_RUNNER_DISABLED');
-          const result=engine.status(args.runId);reconcileProjectDeliveries();return result;
+          return engine.status(args.runId);
         }
         case 'workflow_run_resolve': {
           if(!engine)fail('WORKFLOW_RUNNER_DISABLED');
@@ -338,6 +434,14 @@ export function createWorkflowTools({ config, roots, device, configSha256, looku
               if (!allowed.has(tool) || tool.startsWith('workflow_')) fail('WORKFLOW_TOOL_NOT_APPROVED');
               if (DIRECT_SESSION_ONLY_GUI.has(tool) || (tool === 'gui_session_begin' && input?.mode === 'takeover')) {
                 fail('WORKFLOW_GUI_TAKEOVER_REQUIRES_DIRECT_USER_SESSION');
+              }
+              if (['kill_process','start_terminal','send_terminal','stop_terminal','gui_session_begin','gui_session_renew','gui_session_end'].includes(tool)) {
+                fail('WORKFLOW_PROCESS_TOOL_NOT_SUPPORTED');
+              }
+              if (['run_project_command','run_shell'].includes(tool)
+                && schedulerPolicy.oneWriterPerRoot !== false
+                && !(await processContainmentAvailable())) {
+                fail('WORKFLOW_CESSATION_PROVIDER_UNAVAILABLE');
               }
               const definition = lookup(tool);
               if (!definition) fail('WORKFLOW_TOOL_UNAVAILABLE');
@@ -359,7 +463,7 @@ export function createWorkflowTools({ config, roots, device, configSha256, looku
   if(conversationController)queueMicrotask(()=>{reconcileWorkflowChatHandoffs().catch(()=>{});});
   if(settings.runner?.enabled===true) {
     try {
-      const basePlanner=injectedPlanner??createCommandPlanner(settings.runner.provider,{allowCodex:codexLaunchAuthorized(config)});
+      const basePlanner=injectedPlanner??createCommandPlanner(settings.runner.provider,{allowCodex:codexLaunchAuthorized(effectiveConfig)});
       const planner=settings.runner.team===undefined?basePlanner:createTeamPlanner({planner:basePlanner,
         workers:settings.runner.team.workers,maxParallel:settings.runner.team.maxParallel});
       const requested=settings.runner.allowedTools??['list_directory','read_text','file_info','write_text','create_directory'];
@@ -373,7 +477,10 @@ export function createWorkflowTools({ config, roots, device, configSha256, looku
           if(resumed.blockers.length)fail(resumed.blockers[0]);
           const definition=lookup(name);
           if(!definition||validateSchema(args,definition.inputSchema).length)fail('WORKFLOW_TOOL_ARGUMENTS_INVALID');
-          return dispatch(name,args,resumed.state);
+          const observationArgs=name==='read_text'
+            ? {path:args.path,offset:0,maxBytes:1024}
+            : {path:args.path,depth:1,maxEntries:24};
+          return dispatch(name,observationArgs,resumed.state);
         },lookup,policy:settings.runner});
       queueMicrotask(()=>{reconcileProjectDeliveries();});
       if(settings.runner.autoTick===true)api.definitions=api.definitions.map(d=>d.name==='workflow_scheduler_tick'?{

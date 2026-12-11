@@ -22,6 +22,7 @@ test('uncertain-duration direct work is deferred or hard-bounded',()=>{
 
   assert.match(server,/AUTO_DEFERRED_MUTATIONS = new Set\(\['copy_path', 'move_path', 'delete_path'\]\)/);
   assert.match(server,/asyncOperationTools\.execute\('operation_start'/);
+  assert.match(server,/AUTO_DEFERRED_MUTATIONS\.has\(name\) \|\| shouldAutoDeferCommand\(name, args\)/);
   assert.match(server,/const \{ requestId, continuation, \.\.\.effectArgs \}/);
   assert.match(server,/tool: name,\s*arguments: effectArgs,\s*\.\.\.\(continuation \? \{ continuation \} : \{\}\)/s);
   for (const name of ['copy_path','move_path','delete_path']) {
@@ -30,8 +31,10 @@ test('uncertain-duration direct work is deferred or hard-bounded',()=>{
     assert.deepEqual(d.inputSchema.properties.continuation?.required,['projectId','eventKey','root']);
   }
 
-  // Keep the advertised schema backward-compatible with cached hosts, while the runtime hard guard remains 15 seconds.
+  // Preserve public catalog compatibility (30 seconds). Explicit 10-30s calls
+  // use the durable worker; longer work uses operation_start explicitly.
   assert.equal(max(def(powerToolDefinitions,'run_shell'),'timeoutMs'),30000);
+  assert.match(server,/name: 'run_project_command'[\s\S]*?timeoutMs: \{ type: 'integer', minimum: 1000, maximum: 30000 \}/);
   assert.throws(() => synchronousCommandInput({timeoutMs:30000}), /SYNCHRONOUS_COMMAND_DEADLINE_RISK/);
   assert.equal(synchronousCommandInput({timeoutMs:10000}).timeoutMs,10000);
   assert.throws(() => synchronousCommandInput({timeoutMs:10001}), /SYNCHRONOUS_COMMAND_DEADLINE_RISK/);
@@ -53,7 +56,9 @@ test('uncertain-duration direct work is deferred or hard-bounded',()=>{
 
   assert.equal(max(def(browserToolDefinitions,'browser_navigate'),'timeoutMs'),30000);
   assert.equal(max(def(browserToolDefinitions,'browser_wait'),'timeoutMs'),30000);
-  assert.match(browserProcess,/timeoutMs=15000,startupTimeoutMs=15000/);
+  assert.match(browserProcess,/timeoutMs=15000/);
+  assert.match(browserProcess,/startupTimeoutMs=15000/);
+  assert.match(browserProcess,/Math\.min\(35000,slowActionTimeoutMs\)/);
   assert.match(guiProcess,/timeoutMs = 15000/);
   assert.match(guiProcess,/startupTimeoutMs = 15000/);
 

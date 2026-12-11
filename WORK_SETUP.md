@@ -28,11 +28,11 @@ Never request Runtime API keys, tunnel credentials, bearer tokens, or private ke
 
 Work should:
 1. explain Standard versus Full/Power Mode and let the user choose;
-2. use the latest Release installer asset from `START_HERE.md`;
-3. verify `INSTALL_PASS`, MCP health, and requested mode;
+2. follow the exact native v0.12.0 package and release admission in `START_HERE.md`; current source is NoPromote;
+3. verify package provenance, native transaction receipt, MCP health, and requested mode;
 4. guide Secure MCP Tunnel creation and persistent enrollment;
 5. create the ChatGPT custom MCP app with Connection = Tunnel;
-6. use None / No authentication for this server;
+6. use the verified protected native endpoint authentication configuration; never disable mTLS or owner checks;
 7. run Scan Tools;
 8. verify a real `system_status` call from a fresh supported chat/Work task.
 
@@ -55,7 +55,7 @@ This repository includes:
 - `plugin-template/`
 - `.codex/config.toml`
 
-For local ChatGPT Desktop / Codex development, add the GitHub marketplace:
+For explicitly authorized local ChatGPT Desktop / Codex development only, the source marketplace is a development path, not the admitted public installer:
 
 ```bash
 codex plugin marketplace add GOD13emad/ChatGPTRemoteCommander --ref main
@@ -133,7 +133,7 @@ An eligible workspace admin can import this repository:
 2. Add → Import marketplace.
 3. Source: `https://github.com/GOD13emad/ChatGPTRemoteCommander`
 4. Path: leave empty because `.agents/plugins/marketplace.json` is at repository root.
-5. Branch: `main` for ongoing sync, or a fixed release tag for pinned deployment.
+5. For the public first release, pin the admitted `v0.12.0` tag. Development source sync is not release acceptance.
 6. Import the marketplace.
 7. Review the imported Plugin and configure installation policy for intended roles.
 8. Ensure the custom Remote Commander MCP app is enabled for the same roles.
@@ -145,21 +145,9 @@ GitHub marketplace import syncs Plugin content. It does not create the Secure MC
 
 After the custom MCP app exists, use the ID from that exact registered **ChatGPT Remote Commander** app: either its underlying App ID or the technical `plugin_...` identifier shown by ChatGPT. Do not substitute a fuzzy Plugin Directory search result or another remote-control app. Before binding, verify the selected app is the one whose tool scan exposed this project's `system_status`/Remote Commander tools. The installer normalizes `plugin_asdk_app_...` to the underlying `asdk_app_...` required by `.app.json`.
 
-Windows — public latest Release, no clone required:
+Use the version-matched, independently verified local Plugin template and packaging tools from the admitted product or an exact source-pinned development checkout. NoPromote blocks public installation of the current source. The native Core release contains only the two OS packages; do not assume an additional release ZIP or script is available.
 
-```powershell
-& ([scriptblock]::Create((irm 'https://github.com/GOD13emad/ChatGPTRemoteCommander/releases/latest/download/install-work-plugin.ps1'))) -AppId "plugin_asdk_app_YOUR_TECHNICAL_ID"
-```
-
-Linux — public latest Release, no clone required:
-
-```bash
-curl -fsSL --connect-timeout 15 --max-time 180 https://github.com/GOD13emad/ChatGPTRemoteCommander/releases/latest/download/install-work-plugin.sh | bash -s -- "plugin_asdk_app_YOUR_TECHNICAL_ID"
-```
-
-From an existing repository checkout, `.\install-work-plugin.ps1 -AppId "plugin_asdk_app_..."` or `./install-work-plugin.sh "plugin_asdk_app_..."` also works.
-
-The installer creates a private per-user copy of the Plugin template, generates the correct `.app.json`, creates a personal marketplace named `chatgpt-remote-commander-personal`, installs the Plugin through Codex, and verifies the binding. When no local template is available, it automatically downloads the stable `plugin-template.zip` asset from the latest Release. It also accepts direct `asdk_app_`, `connector_`, or `templated_apps_` IDs.
+The optional local `install-work-plugin.ps1/.sh` tools require an explicit verified local template source, not an automatic Latest download. They are for the separately approved Work/Codex path only; do not run them as a Core installer or infer permission to launch Codex. Preserve the exact private app ID, owner and profile.
 
 If only manual binding is desired, copy `plugin-template/` privately and run `bind-app.ps1 -AppId "asdk_app_YOUR_ID"` or `bind-app.sh asdk_app_YOUR_ID`.
 
@@ -181,7 +169,7 @@ Work must still:
 ## FINAL PASS in Work
 
 Do not stop at Plugin creation. Confirm:
-- latest installer PASS;
+- exact admitted native package and transaction PASS;
 - MCP health PASS;
 - tunnel ready PASS;
 - persistent enrollment PASS;
@@ -204,25 +192,9 @@ Official references:
 - https://developers.openai.com/plugins/quickstart
 
 
-## v0.7 durable workflows and multi-account isolation
+## Durable workflows and multi-account isolation
 
-For long-running project work, enable durable workflows only after deciding the account boundary. The primary profile can enable its private local store with:
-
-```powershell
-.\configure-durable-workflows.ps1
-```
-
-Additional ChatGPT accounts on the same PC should use a separate local MCP instance before durable memory is enabled:
-
-```powershell
-.\configure-profile-instance.ps1 -Profile "secondary"
-```
-
-or during enrollment:
-
-```powershell
-.\connect-chatgpt-account.ps1 -Profile "secondary" -HealthPort 47833 -Isolate
-```
+Use the admitted native configuration authority to establish distinct local profiles and credentials before enabling durable workflows. No automatic cross-account grant or migration.
 
 The isolated secondary profile gets a distinct loopback MCP port, runtime marker, audit log and workflow database. It defaults to Standard Mode with shell/process/GUI/full-filesystem access off. This is an application/configuration boundary, not an OS sandbox; use separate Windows users/VMs for principals with materially different OS-level trust.
 

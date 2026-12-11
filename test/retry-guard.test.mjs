@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compactToolSuccessPayload, RETRY_GUARD_LIMITS, serializeBoundedJsonResponse, synchronousCommandInput } from '../src/retry-guard.mjs';
+import { compactToolSuccessPayload, RETRY_GUARD_LIMITS, serializeBoundedJsonResponse, synchronousCommandInput, shouldAutoDeferCommand } from '../src/retry-guard.mjs';
 
 test('synchronous command guard reserves transport headroom at 10s and rejects longer direct calls before execution', () => {
   assert.equal(RETRY_GUARD_LIMITS.syncCommandMaxMs, 10000);
@@ -28,4 +28,18 @@ test('oversized final MCP response is replaced by a compact JSON-RPC error', () 
   assert.equal(parsed.id, 7);
   assert.equal(parsed.error.code, -32051);
   assert.match(parsed.error.message, /MCP_RESPONSE_TOO_LARGE/);
+});
+
+test('explicit long Shell and project command calls choose durable route without coercion',()=>{
+  for(const name of ['run_shell','run_project_command']){
+    assert.equal(shouldAutoDeferCommand(name,{timeoutMs:10000}),false);
+    assert.equal(shouldAutoDeferCommand(name,{timeoutMs:10001}),true);
+    assert.equal(shouldAutoDeferCommand(name,{timeoutMs:15000}),true);
+    assert.equal(shouldAutoDeferCommand(name,{}),false);
+    for(const invalid of ['15000',{},NaN,Infinity,-Infinity,true,0.5]){
+      assert.equal(shouldAutoDeferCommand(name,{timeoutMs:invalid}),false);
+    }
+  }
+  assert.equal(shouldAutoDeferCommand('file_info',{timeoutMs:15000}),false);
+  assert.throws(()=>synchronousCommandInput({timeoutMs:15000}),/SYNCHRONOUS_COMMAND_DEADLINE_RISK/);
 });

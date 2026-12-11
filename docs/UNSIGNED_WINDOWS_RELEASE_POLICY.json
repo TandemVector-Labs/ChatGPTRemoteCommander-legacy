@@ -1,10 +1,14 @@
 {
-  "schema": "commander-unsigned-windows-release-v1",
-  "version": "0.10.23",
-  "tag": "v0.10.23",
+  "schema": "commander-unsigned-windows-release-v2",
+  "scope": "all-owner-products-until-free-trusted-signing",
+  "effectiveDate": "2026-12-05",
+  "ownerApproval": "Standing owner decision on 2026-12-05: distribute all owned software products, including Remote Commander v0.12.1 and subsequent qualified versions, without a publisher Authenticode signature until a genuinely free trusted signing solution is independently available.",
   "allowUnsignedWithGitHubAttestation": true,
-  "scope": "only-this-version",
   "publishedInstallerSignature": "NotSigned",
-  "verification": "GitHub Sigstore build provenance + exact source tag/commit + SHA256SUMS.txt",
-  "riskAcknowledgement": "Unsigned Windows executable; SmartScreen or Smart App Control may warn or block; SHA256 and provenance do not replace Authenticode."
+  "releaseChannel": "public-stable-after-independent-acceptance",
+  "releaseEligibility": "NO_PROMOTE_UNTIL_RELEASE_TRAIN_AND_HOSTED_CI_PASS",
+  "stableAutoUpdateAllowed": false,
+  "verification": "GitHub Sigstore build provenance + immutable annotated source tag/commit + SHA256SUMS.txt + exact byte verification of released Windows and Linux artifacts",
+  "riskAcknowledgement": "Windows installer: UNSIGNED. Windows may show Unknown publisher and SmartScreen warnings. Smart App Control and enterprise policy may block unsigned software. GitHub attestation and checksums do not replace Authenticode or establish a publicly trusted publisher. Never bypass Windows security or advise the user to bypass it.",
+  "statement": "Only publisher signing is waived; protected release, security, CodeQL, independent review, provenance, source identity, installed owner consent, rollback, fleet and NoPromote checks remain mandatory. Version 0.12.0 historical waiver is preserved separately."
 }

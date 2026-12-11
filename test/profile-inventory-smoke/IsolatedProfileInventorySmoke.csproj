@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="../../desktop/RemoteCommanderDashboard/IsolatedProfileInventory.cs" Link="IsolatedProfileInventory.cs" />
+    <Compile Include="../../desktop/RemoteCommanderDashboard/DashboardRoutingFiles.cs" Link="DashboardRoutingFiles.cs" />
+    <Compile Include="../../desktop/RemoteCommanderDashboard/NotionImporterGate.cs" Link="NotionImporterGate.cs" />
+  </ItemGroup>
+</Project>

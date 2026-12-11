@@ -1,0 +1,7 @@
+# Remote Commander developer / agent routing
+
+**Single source of truth:** [docs/RELEASE_AUTHORITY.md](docs/RELEASE_AUTHORITY.md), current active policy.
+
+Every contributor and agent working on this product must use `GOD13emad/ChatGPTRemoteCommander` as the sole active development and release source. All proposals, PRs, integration, CodeQL fixes, qualification and final Stable `v0.12.1` release work occur in the personal repository first; `main` accepts only reviewed/tested changes. The organization `TandemVector-Labs/ChatGPTRemoteCommander` remains **README-only** until that acceptance and may receive the verified Stable snapshot **only after** the personal Stable GitHub Release has been published and independently accepted. Do not push development builds or advance organization product code in the interim. Development displays `0.12.0.98`, `0.12.0.99`, ... while npm/Electron manifests keep valid SemVer `0.12.0-dev.98`, `0.12.0-dev.99`, ... . The first Stable is `0.12.1`, then compatible 0.12.x / 0.13.x until 1.0.0.
+
+Before merging, reconcile concurrent developer branches with SHA-pinned diffs, review and exact-head test evidence. Keep one coordinating writer per shared root. Preserve historical history and uncommitted changes. A Draft, CI artifact, passing scanner, manifest flag, or version-number increment is never release admission. When this file conflicts with a historical document, apply the dated active owner decision in the release authority and preserve the historical document as provenance.

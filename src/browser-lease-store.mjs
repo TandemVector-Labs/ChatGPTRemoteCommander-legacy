@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { findProcessesUsingBrowserProfile, terminateProcessesUsingBrowserProfile } from './browser-owned-processes.mjs';
+import { recoverOwnedChromiumTemp } from './browser-linux-temp.mjs';
 
 const MARKER='.remote-commander-lease.json';
 const SCHEMA=1;
@@ -58,6 +59,11 @@ export function reapOrphanedIsolatedBrowserProfiles({instanceRoot,now=Date.now()
   const killed=terminateProcessesUsingBrowserProfile(dir,{selfPid});
   const remaining=findProcessesUsingBrowserProfile(dir,{selfPid});
   if(remaining.length){result.profiles.push({profileDir:dir,expired,ownerAlive,before,killed,remaining,status:'DEFER_PROCESS_REMAINS'});continue;}
+  try{recoverOwnedChromiumTemp(dir);}
+  catch(error){
+   result.profiles.push({profileDir:dir,expired,ownerAlive,before,killed,remaining:[],status:'DEFER_PRIVATE_TEMP_CLEANUP',error:String(error?.code??error?.message??error)});
+   continue;
+  }
   try{
    fs.rmSync(dir,{recursive:true,force:true,maxRetries:3,retryDelay:80});
    result.reaped++;

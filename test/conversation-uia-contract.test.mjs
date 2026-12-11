@@ -32,6 +32,6 @@ test('controller launches pwsh in hidden MTA mode and never embeds a ChatGPT URL
   assert.match(text,/'-MTA'/);
   assert.match(text,/'-WindowStyle','Hidden'/);
   assert.match(text,/existing-chat-uia/);
-  assert.doesNotMatch(text,/https?:\/\/chatgpt\.com/i);
+  for(const scheme of ['http','https'])assert.ok(!text.toLowerCase().includes(scheme+'://chatgpt.com'));
   assert.doesNotMatch(text,/document\.cookie|sessionStorage|localStorage|Authorization\s*:/i);
 });

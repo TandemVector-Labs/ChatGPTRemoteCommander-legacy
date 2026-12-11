@@ -1,0 +1,248 @@
+name: RC012 One-Run Integration Preview (NoPromote)
+
+# Do not install, release, sign, update protected refs or run autonomous agents.
+# Manual dispatch becomes available after this reviewed workflow reaches default main.
+on:
+  pull_request:
+    paths:
+      - "tools/rc012-one-run-integrator.mjs"
+      - "test/rc012-one-run-integrator.test.mjs"
+      - "tools/rc012-one-run-verify-artifact.mjs"
+      - "tools/rc012-one-run-verify-artifact-cli.mjs"
+      - "test/rc012-one-run-verify-artifact.test.mjs"
+      - "tools/rc012-one-run-recover-candidate.mjs"
+      - "test/rc012-one-run-recover-candidate.test.mjs"
+      - ".github/workflows/rc012-one-run-integrator.yml"
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: "Exact approved 40-character base commit SHA"
+        required: true
+        type: string
+      pr_refs:
+        description: "Comma-separated explicit PR@40-char-head-SHA pins, max 12"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: rc012-one-run-preview-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  source-contract:
+    name: Verify controller and fail-closed admission tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - run: node --check tools/rc012-one-run-integrator.mjs
+      - run: node --check tools/rc012-one-run-verify-artifact.mjs
+      - run: node --check tools/rc012-one-run-verify-artifact-cli.mjs
+      - run: node --check tools/rc012-one-run-recover-candidate.mjs
+      - run: node --test test/rc012-one-run-integrator.test.mjs test/rc012-one-run-verify-artifact.test.mjs test/rc012-one-run-recover-candidate.test.mjs
+
+  source-preview:
+    name: Integrate exactly pinned PRs, report and export candidate source (NoPromote)
+    needs: [source-contract]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # Trusted controller only from default main, independent of selected source.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          path: controller
+          persist-credentials: false
+          fetch-depth: 1
+      # Never checkout a workflow input via actions/checkout; pin and verify
+      # the Git commit ourselves in a credential-free isolated directory.
+      - name: Fetch and verify exact base in disposable candidate checkout
+        shell: bash
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then exit 2; fi
+          mkdir candidate
+          git -C candidate init -q
+          git -C candidate remote add origin https://github.com/GOD13emad/ChatGPTRemoteCommander.git
+          git -C candidate fetch --quiet --filter=blob:none --no-tags origin "$BASE_SHA"
+          git -C candidate checkout --quiet --detach "$BASE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$BASE_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Confirm trusted controller contract
+        working-directory: controller
+        run: |
+          node --check tools/rc012-one-run-integrator.mjs
+          node --check tools/rc012-one-run-verify-artifact.mjs
+          node --check tools/rc012-one-run-verify-artifact-cli.mjs
+          node --check tools/rc012-one-run-recover-candidate.mjs
+          node --test test/rc012-one-run-integrator.test.mjs test/rc012-one-run-verify-artifact.test.mjs test/rc012-one-run-recover-candidate.test.mjs
+      - name: Build source-only preview (all repository writes remain local)
+        working-directory: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RC012_ONE_RUN_NOPROMOTE: "1"
+          RC012_BASE_SHA: ${{ inputs.base_sha }}
+          RC012_PR_PINS: ${{ inputs.pr_refs }}
+          TMPDIR: ${{ runner.temp }}
+        run: node ../controller/tools/rc012-one-run-integrator.mjs
+      - name: Upload qualified source-only payload after successful bounded archive
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rc012-one-run-NOPROMOTE-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rc012-one-run-*/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
+      - name: Upload ONLY blocked diagnostic files, never a candidate TAR
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rc012-one-run-BLOCKED-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/rc012-one-run-*/integration-manifest.json
+            ${{ runner.temp }}/rc012-one-run-*/final-report.md
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 1
+      - name: Add scoped status to job summary
+        if: always()
+        run: |
+          found=0
+          for report in "$RUNNER_TEMP"/rc012-one-run-*/final-report.md; do
+            if [ -f "$report" ]; then
+              cat "$report" >> "$GITHUB_STEP_SUMMARY"
+              found=1
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "RC012 preview blocked before manifest creation; NoPromote." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  candidate-preflight:
+    name: Native source preflight on ${{ matrix.os }} (NoPromote)
+    needs: [source-preview]
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      # Trusted controller only; source is restored from exact Git object proofs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          path: controller
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Download immutable single-run source candidate
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: rc012-one-run-NOPROMOTE-${{ github.run_id }}-${{ github.run_attempt }}
+          path: handoff
+      - name: Verify TAR PAX identity, archive digest and delta-bundle digest
+        working-directory: handoff
+        run: node ../controller/tools/rc012-one-run-verify-artifact-cli.mjs
+      - name: Restore exact SHA-bound Git source without remote branch writes
+        working-directory: handoff
+        env:
+          RC012_ONE_RUN_NOPROMOTE: "1"
+        run: node ../controller/tools/rc012-one-run-recover-candidate.mjs
+      - name: Verify exact candidate runtime source syntax
+        working-directory: candidate-source
+        run: node --check src/server-v0.3.mjs
+      - name: Build source-pinned native Core stage (not a signed installer)
+        working-directory: candidate-source
+        run: node packaging/unified/prepare.mjs
+      - name: Verify native source manifest contract
+        working-directory: candidate-source
+        run: node --test test/universal-native-manifest.test.mjs
+      - name: Upload source-only per-OS proof (never a release)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rc012-source-proof-${{ runner.os }}-${{ github.run_id }}
+          path: |
+            handoff/candidate-proof.json
+            handoff/recovered-source.json
+            candidate-source/packaging/unified/.stage/core/source-manifest.json
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 1
+      - name: Record NoPromote limitation
+        if: always()
+        shell: bash
+        run: |
+          echo "Source proof: ${{ job.status }} on ${{ runner.os }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "This is not final CI, installer acceptance or a release." >> "$GITHUB_STEP_SUMMARY"
+
+  candidate-parity:
+    name: Compare exact native Core source on Windows and Linux
+    needs: [candidate-preflight]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: rc012-source-proof-Linux-${{ github.run_id }}
+          path: parity/linux
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: rc012-source-proof-Windows-${{ github.run_id }}
+          path: parity/windows
+      - name: Reject cross-OS source differences
+        shell: bash
+        run: |
+          set -euo pipefail
+          linux='parity/linux/candidate-source/packaging/unified/.stage/core/source-manifest.json'
+          windows='parity/windows/candidate-source/packaging/unified/.stage/core/source-manifest.json'
+          test -s "$linux"
+          test -s "$windows"
+          cmp "$linux" "$windows"
+          echo 'Native Core source manifest byte-identical across hosted Windows and Linux.' >> "$GITHUB_STEP_SUMMARY"
+
+  one-run-result:
+    name: Publish one bounded outcome manifest (NoPromote)
+    needs: [source-preview, candidate-preflight, candidate-parity]
+    if: always() && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Record only observed job outcomes; never fabricate acceptance
+        shell: bash
+        env:
+          SOURCE_RESULT: ${{ needs.source-preview.result }}
+          PREFLIGHT_RESULT: ${{ needs.candidate-preflight.result }}
+          PARITY_RESULT: ${{ needs.candidate-parity.result }}
+        run: |
+          set -euo pipefail
+          printf '{"schema":"rc012-one-run-result/v1","mode":"NO_PROMOTE","sourceJob":"%s","crossOsPreflight":"%s","coreParity":"%s","fullCI":"NOT_RUN","codeQL":"NOT_RUN","r157":"NOT_RUN","installer":"NOT_RUN","review":"NOT_RUN","releaseAllowed":false}\n'             "$SOURCE_RESULT" "$PREFLIGHT_RESULT" "$PARITY_RESULT" > one-run-result.json
+          cat one-run-result.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rc012-one-run-outcome-${{ github.run_id }}
+          path: one-run-result.json
+          if-no-files-found: error
+          retention-days: 7

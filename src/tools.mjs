@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { readPinnedPowerFile } from './pinned-power-file-read.mjs';
+import {boundedCommandTimeout} from './command-timeout-limits.mjs';
 import { appendFile, copyFile, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -53,7 +55,7 @@ export async function readText(ctx, input) {
   if (info.size > ctx.config.maxReadBytes) {
     throw new Error(`file exceeds maxReadBytes (${ctx.config.maxReadBytes})`);
   }
-  const buffer = await readFile(target);
+  const buffer = await readPinnedPowerFile(target, Math.floor(ctx.config.maxReadBytes), { expectedStat: info });
   if (buffer.includes(0)) throw new Error('binary files are not supported by read_text');
   const text = buffer.toString('utf8');
   const result = {
@@ -103,8 +105,9 @@ export async function runProjectCommand(ctx, input) {
   const info = await stat(cwd);
   if (!info.isDirectory()) throw new Error('cwd is not a directory');
   const args = validateCommandArgs(program, input.args ?? [], cwd, ctx.roots);
-  const requested = Number(input.timeoutMs ?? ctx.config.maxCommandMs);
-  const timeoutMs = Math.max(1000, Math.min(requested, ctx.config.maxCommandMs));
+  // The legacy project-command route must share the fail-closed timer policy
+  // with current Power Shell and project commands before process creation.
+  const timeoutMs = boundedCommandTimeout(input.timeoutMs, ctx.config.maxCommandMs ?? 86_400_000);
   const command = `& ${psQuote(program)} ${args.map(psQuote).join(' ')}; exit $LASTEXITCODE`;
   const child = spawn('pwsh.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], {
     cwd,
@@ -125,11 +128,13 @@ export async function runProjectCommand(ctx, input) {
     timedOut = true;
     child.kill();
   }, timeoutMs);
-  const outcome = await new Promise((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', (code, signal) => resolve({ code, signal }));
-  });
-  clearTimeout(timer);
+  let outcome;
+  try {
+    outcome = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code, signal) => resolve({ code, signal }));
+    });
+  } finally { clearTimeout(timer); }
   const result = {
     program,
     args,

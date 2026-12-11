@@ -34,9 +34,53 @@ function Get-RcProfileHealthPort([string]$ProfileFile) {
 
 function Get-RcProfileMcpPort([string]$ProfileFile) {
   $text=Get-Content -LiteralPath $ProfileFile -Raw
-  $m=[regex]::Match($text,'url:\s*["'']?http://127\.0\.0\.1:(\d+)/mcp')
+  $m=[regex]::Match($text,'url:\s*["'']?https?://127\.0\.0\.1:(\d+)/mcp')
   if($m.Success){return [int]$m.Groups[1].Value}
   return 0
+}
+
+# The private Native ingress is independently owner-enrolled; the Tunnel
+# supervisor only recognizes an exact local HTTPS origin as main instead of
+# accidentally launching a second instance of the old Core.
+function Get-RcProfileNativeHttpsMcpPort([string]$ProfileFile) {
+  $text=Get-Content -LiteralPath $ProfileFile -Raw
+  $m=[regex]::Match($text,'url:\s*["'']?https://127\.0\.0\.1:(\d+)/mcp')
+  if($m.Success){return [int]$m.Groups[1].Value}
+  return 0
+}
+
+function Get-RcNativePrimaryHttpsPort([string]$OwnerUserProfile,[string]$Profile) {
+  if($Profile -cne 'chatgpt-remote-commander'){return 0}
+  $configPath=Join-Path $OwnerUserProfile 'AppData\Roaming\ChatGPTRemoteCommander\unified-profiles\default\config.json'
+  if(-not(Test-Path -LiteralPath $configPath -PathType Leaf)){return 0}
+  try {
+    $file=Get-Item -LiteralPath $configPath -Force -ErrorAction Stop
+    if($file.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)){return 0}
+    $config=Get-Content -LiteralPath $configPath -Raw -ErrorAction Stop|ConvertFrom-Json -ErrorAction Stop
+    $port=[int]$config.nativeOwnerService.httpsPort
+    if($config.instance.profile -cne 'default' -or
+       $config.host -cne '127.0.0.1' -or
+       $config.requireTrustedIngress -ne $true -or
+       $config.nativeOwnerService.tunnelProfile -cne $Profile -or
+       $port -lt 49152 -or $port -gt 65535){return 0}
+    return $port
+  }catch{return 0}
+}
+
+# Reuse one verified owner-local Native HTTPS endpoint for the main Tunnel.
+# Other profiles retain their existing, separate legacy instance routing.
+function Get-RcQualifiedProfileInstance(
+  [string]$OwnerUserProfile,[string]$Profile,[int]$McpPort,[string]$ProfileFile
+) {
+  if($McpPort -eq 47831){return $null}
+  $nativePort=Get-RcNativePrimaryHttpsPort $OwnerUserProfile $Profile
+  if($nativePort -ge 49152 -and $McpPort -eq $nativePort -and
+     (Get-RcProfileNativeHttpsMcpPort $ProfileFile) -eq $nativePort){return $null}
+  $record=Get-InstanceRecord $Profile
+  if(-not $record -or $record.Port -ne $McpPort){
+    throw "profile instance missing/mismatched $Profile"
+  }
+  return $record
 }
 
 function Get-RcCredentialPath([string]$CredDir,[string]$Profile,[string]$CredentialScope) {
@@ -92,10 +136,17 @@ function Start-RcTunnelWithRotatingLog(
   $psi.WorkingDirectory=$WorkingDirectory
   $psi.UseShellExecute=$false
   $psi.CreateNoWindow=$true
+  # Pin the Node logger's own Windows runtime root; inherited SystemRoot is
+  # ambient and must not select the child process search root.
+  $windowsRoot='C:\Windows'
+  if(-not(Test-Path -LiteralPath $windowsRoot -PathType Container)){throw 'WINDOWS_SYSTEM_ROOT_UNAVAILABLE'}
+  $psi.Environment['SystemRoot']=$windowsRoot
+  $psi.Environment['WINDIR']=$windowsRoot
   foreach($arg in @(
     $Runner,
     '--log-file',$LogFile,
     '--status-file',$StatusFile,
+    '--profile',$Profile,
     '--max-bytes','8388608',
     '--max-files','3',
     '--',
@@ -105,6 +156,11 @@ function Start-RcTunnelWithRotatingLog(
     '--log.file','stdout'
   )){[void]$psi.ArgumentList.Add([string]$arg)}
   $psi.Environment['CONTROL_PLANE_API_KEY']=$ApiKey
+  foreach($name in @('NODE_OPTIONS','NODE_PATH','NODE_EXTRA_CA_CERTS','NODE_V8_COVERAGE',
+    'LD_PRELOAD','LD_LIBRARY_PATH','LD_AUDIT','LD_DEBUG','DYLD_INSERT_LIBRARIES',
+    'DYLD_LIBRARY_PATH','DYLD_FRAMEWORK_PATH','DYLD_FALLBACK_LIBRARY_PATH')){
+    [void]$psi.Environment.Remove($name)
+  }
   [void]$psi.Environment.Remove('OPENAI_API_KEY')
   return [Diagnostics.Process]::Start($psi)
 }
@@ -153,4 +209,160 @@ function Start-PrimaryMcp {
     if (Test-McpHealth 47831) { Write-SupervisorLog 'MCP_STARTED port=47831 profile=default'; return $true }
   }
   throw 'MCP_START_TIMEOUT port=47831'
+}
+
+# One bounded recovery candidate must be a transport failure, NOT an
+# authorization, policy or geographic denial. Missing/inconsistent status is
+# unknown and never authorizes an unattended restart.
+function Test-RcPrimaryTunnelTransientCondition([string]$Status,[string]$FailureCategory,[int]$HttpStatus) {
+  if($Status -cne 'degraded'){return $false}
+  if($FailureCategory -cin @('network_error','timeout','transport_error')){
+    return ($HttpStatus -eq 0)
+  }
+  return ($FailureCategory -ceq 'http_error' -and $HttpStatus -in @(502,503,504))
+}
+
+# Guard the actual JSON health envelope BEFORE converting its status code.
+# PowerShell converts null/missing http_status to integer 0; that must never
+# be accepted as evidence authorizing a process restart.
+function Test-RcPrimaryTunnelTrustedHealthSample($Response) {
+  if($null -eq $Response -or $Response -isnot [pscustomobject] -or $null -eq $Response.PSObject.Properties['status']){return $false}
+  $details=$Response.details
+  if($null -eq $details -or $details -isnot [pscustomobject]){return $false}
+  foreach($field in @('failure_category','http_status')){
+    if($null -eq $details.PSObject.Properties[$field]){return $false}
+  }
+  $http=$details.http_status
+  if($http -isnot [int] -and $http -isnot [long]){return $false}
+  # Explicit provider denial remains non-transient even if a future Tunnel
+  # release misclassifies its category as network_error or reports HTTP 0.
+  $errorCode=$details.PSObject.Properties['error_code']
+  if($null -ne $errorCode -and $null -ne $errorCode.Value){
+    if($errorCode.Value -isnot [string]){return $false}
+    if($errorCode.Value -match '(?i)unsupported|region|country|territory|policy|forbidden|unauthori[sz]ed|denied|permission|restricted|blocked|billing|quota|invalid_api_key|auth_error'){return $false}
+  }
+  return (Test-RcPrimaryTunnelTransientCondition ([string]$Response.status) ([string]$details.failure_category) ([int]$http))
+}
+
+# Each observed transient outage belongs to one exact OS process
+# generation. Same-PID reuse and missing CMI evidence reset the age.
+function Update-RcPrimaryTunnelProcessGeneration([hashtable]$Generation,[hashtable]$Since,[string]$Profile,$Process) {
+  if($Profile -cne 'chatgpt-remote-commander'){return}
+  $value=''
+  try {
+    if($Process -and $Process.ProcessId -and $Process.CreationDate){
+      $pidValue=[int]$Process.ProcessId
+      $born=[datetime]$Process.CreationDate
+      if($pidValue -gt 0 -and $born.Year -ge 2000){
+        $value=([string]$pidValue)+'|'+([string]$born.ToUniversalTime().Ticks)
+      }
+    }
+  } catch { $value='' }
+  if(-not $value){
+    [void]$Generation.Remove($Profile)
+    [void]$Since.Remove($Profile)
+    return
+  }
+  if([string]$Generation[$Profile] -cne $value){
+    [void]$Since.Remove($Profile)
+    $Generation[$Profile]=$value
+  }
+}
+
+# A new transient outage requires consecutive trusted local health samples.
+# Every 403 (including unsupported_country_region_territory) resets the age.
+function Record-RcPrimaryTunnelTransientObservation([hashtable]$Since,[string]$Profile,$Response,[DateTimeOffset]$Now) {
+  if($Profile -ceq 'chatgpt-remote-commander' -and $Response -and
+     (Test-RcPrimaryTunnelTrustedHealthSample $Response)){
+    if(-not $Since.ContainsKey($Profile)){$Since[$Profile]=$Now}
+  }else{[void]$Since.Remove($Profile)}
+}
+
+function Test-RcPrimaryTunnelTransientRecovery {
+  param(
+    [string]$Profile,[string]$Status,[string]$FailureCategory,
+    [int]$HttpStatus,[double]$DegradedAgeSeconds,
+    [bool]$LocalReady,[bool]$OwnerPinned,
+    [bool]$ListenerOwned,[bool]$WrapperOwned,[bool]$CredentialReady,
+    [bool]$AlreadyAttempted
+  )
+  return ($Profile -ceq 'chatgpt-remote-commander' -and
+    (Test-RcPrimaryTunnelTransientCondition $Status $FailureCategory $HttpStatus) -and
+    $DegradedAgeSeconds -ge 180 -and
+    $LocalReady -and $OwnerPinned -and $ListenerOwned -and
+    $WrapperOwned -and $CredentialReady -and -not $AlreadyAttempted)
+}
+
+# Called only after the supervisor's existing read-only foreign-session guard.
+# Retain the single unattended primary attempt and all existing identity gates.
+function Invoke-RcPrimaryTunnelTransientRecovery {
+  param(
+    $Item,$Process,[bool]$LocalReady,[string]$Exe,[string]$Root,
+    [string]$NodePath,[string]$CredentialScope,[hashtable]$Since,[hashtable]$Attempted
+  )
+  if($Item.Profile -cne 'chatgpt-remote-commander' -or
+     -not $Process -or -not $LocalReady -or
+     -not $Since.ContainsKey($Item.Profile) -or $Attempted.ContainsKey($Item.Profile)){return $false}
+  $age=([DateTimeOffset]::UtcNow-[DateTimeOffset]$Since[$Item.Profile]).TotalSeconds
+  if($age -lt 180){return $false}
+  try {
+    $fresh=Invoke-RestMethod ("http://127.0.0.1:{0}/health/control-plane" -f
+      $Item.HealthPort) -TimeoutSec 2 -ErrorAction Stop
+  } catch {
+    [void]$Since.Remove($Item.Profile)
+    return $false
+  }
+  if(-not(Test-RcPrimaryTunnelTrustedHealthSample $fresh)){
+    [void]$Since.Remove($Item.Profile)
+    return $false
+  }
+  $still=Get-TunnelProcess $Item.Profile $Exe
+  $listeners=@(Get-NetTCPConnection -LocalPort $Item.HealthPort -State Listen -ErrorAction SilentlyContinue)
+  $pidBound=$listeners.Count -eq 1 -and
+    $listeners[0].OwningProcess -eq $Process.ProcessId -and
+    $listeners[0].LocalAddress -eq '127.0.0.1'
+  $samePid=$still -and $still.ProcessId -eq $Process.ProcessId -and
+    [string]$still.CreationDate -ceq [string]$Process.CreationDate
+  $wrapper=if($still){Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $still.ParentProcessId) -ErrorAction SilentlyContinue}
+  $runner=[IO.Path]::GetFullPath((Join-Path $Root 'tools\tunnel-log-runner.mjs'))
+  $nodeExe=if($NodePath){[IO.Path]::GetFullPath($NodePath)}
+    else{(Get-Command node.exe -ErrorAction Stop).Source}
+  $wrapperOwned=$wrapper -and $wrapper.Name -ceq 'node.exe' -and
+    $wrapper.ExecutablePath -and
+    [IO.Path]::GetFullPath([string]$wrapper.ExecutablePath) -ieq $nodeExe -and
+    [string]$wrapper.CommandLine -match [regex]::Escape($runner) -and
+    [string]$wrapper.CommandLine -match
+      ('--profile(?:=|\s+)["'']?' + [regex]::Escape($Item.Profile) + '["'']?(?:\s|$)')
+  $credentialReady=Test-RcCredential $Item.Credential $CredentialScope
+  $gate=@{
+    Profile=$Item.Profile
+    Status=[string]$fresh.status
+    FailureCategory=[string]$fresh.details.failure_category
+    HttpStatus=[int]$fresh.details.http_status
+    DegradedAgeSeconds=$age
+    LocalReady=$LocalReady
+    OwnerPinned=[bool]$samePid
+    ListenerOwned=[bool]$pidBound
+    WrapperOwned=[bool]$wrapperOwned
+    CredentialReady=[bool]$credentialReady
+    AlreadyAttempted=[bool]$Attempted.ContainsKey($Item.Profile)
+  }
+  if(-not(Test-RcPrimaryTunnelTransientRecovery @gate)){return $false}
+  # Keep a process HANDLE across the identity check and the effect: a reused PID
+  # must never terminate a newly created, unrelated Windows process.
+  $opened=Get-Process -Id ([int]$Process.ProcessId) -ErrorAction Stop
+  try {
+    [void]$opened.Handle
+    if($opened.Handle -eq [IntPtr]::Zero){return $false}
+    $actualBorn=$opened.StartTime.ToUniversalTime()
+    $expectedBorn=([datetime]$Process.CreationDate).ToUniversalTime()
+    if($opened.Id -ne [int]$Process.ProcessId -or
+       [math]::Abs(($actualBorn-$expectedBorn).TotalMilliseconds) -gt 1 -or
+       $opened.HasExited){return $false}
+    $Attempted[$Item.Profile]=$true
+    Write-SupervisorLog ("TUNNEL_PRIMARY_TRANSIENT_RECOVERY_ONCE profile={0} port={1} pid={2}" -f
+      $Item.Profile,$Item.HealthPort,$Process.ProcessId)
+    Stop-Process -InputObject $opened -Force -ErrorAction Stop
+    return $true
+  } finally { $opened.Dispose() }
 }

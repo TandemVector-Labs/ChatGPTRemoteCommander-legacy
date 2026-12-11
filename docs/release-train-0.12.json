@@ -1,0 +1,284 @@
+{
+  "schema": "rc-suite-release-train-v1",
+  "train": "0.12",
+  "sourceVersion": "0.12.0-dev.122",
+  "targetPrerelease": "0.12.0",
+  "firstStable": "0.12.1",
+  "majorTarget": "1.0.0",
+  "status": "INTEGRATION_CANDIDATE_NOT_FINAL",
+  "channel": "development",
+  "isStable": false,
+  "publishApproved": false,
+  "autoupdateApproved": false,
+  "installedPromotionApproved": false,
+  "sourceBaseSha": "40256873627780cc7b62359935e43bac5ef856b3",
+  "releaseTag": null,
+  "components": [
+    {
+      "id": "core",
+      "required": true,
+      "verified": false
+    },
+    {
+      "id": "browser-commander",
+      "required": true,
+      "verified": false
+    },
+    {
+      "id": "control-center",
+      "required": true,
+      "verified": false
+    },
+    {
+      "id": "transfer-mesh",
+      "required": true,
+      "verified": false
+    },
+    {
+      "id": "workflow-project-engine",
+      "required": true,
+      "verified": false
+    },
+    {
+      "id": "local-ai-workers",
+      "required": true,
+      "verified": false
+    },
+    {
+      "id": "gui-same-owner",
+      "required": true,
+      "verified": false
+    },
+    {
+      "id": "multi-user-access",
+      "required": true,
+      "verified": false
+    },
+    {
+      "id": "updater-installer",
+      "required": true,
+      "verified": false
+    }
+  ],
+  "fleet": [
+    "EmadPC",
+    "EmadLinux",
+    "MMZLinux",
+    "AmirServer",
+    "EmadServer"
+  ],
+  "acceptance": {
+    "sourceTests": false,
+    "securityScan": false,
+    "allProductBuilds": false,
+    "authAndGui": false,
+    "multiUserPermissions": false,
+    "stableInstallRoots": false,
+    "rollback": false,
+    "fiveHostsRuntime": false,
+    "signingOrApprovedProvenance": false
+  },
+  "distribution": {
+    "oldReleasesHistorical": true,
+    "oldReleaseMetadataPending": true,
+    "noPublicStableAccepted": true,
+    "keepAssetsAndTags": true,
+    "noLatestChannelRetargetUntilUpdaterMigration": true
+  },
+  "fleetCoverage": {
+    "scope": "all-known-commander1-connectors",
+    "expectedHostIds": [
+      "Emad_PC_Ultimate",
+      "Emad_PC_LIte",
+      "Emad_Labtop",
+      "MMZ_Labtop",
+      "Saeid_PC",
+      "Emad_Server",
+      "Server_103",
+      "Server_Amirreza"
+    ],
+    "acceptedHostIds": [],
+    "mappingVerified": false,
+    "bootLoginAndRollbackVerified": false
+  },
+  "migration": {
+    "id": "V012-FLEET-ACCOUNT-MAPPING-20261110",
+    "schema": 1,
+    "ownerConfirmed": true,
+    "source": "owner-corrected mapping confirmed on 2026-11-10",
+    "scope": "chatgpt-account-profile-identities-across-eight-known-hosts",
+    "targetVersion": "0.12.0-dev.122",
+    "targetTier": "FULL_ACCESS",
+    "tierEnrollmentStatus": "requires-native-os-acceptance-per-host",
+    "noCrossAccountCredentialMoves": true,
+    "noProfileDataOverwrite": true,
+    "serverMode": "headless-no-browser-or-gui-required",
+    "identityProofNote": "Existing route identity and secrets must be matched locally before in-place renaming, never inferred from a label alone.",
+    "deploymentStatus": "NOT_DEPLOYED",
+    "hosts": [
+      {
+        "host": "Emad_Labtop",
+        "mode": "desktop",
+        "profiles": [
+          {
+            "legacyProfile": "default",
+            "account": "Emad",
+            "targetProfile": "Emad",
+            "sourcePort": 48831
+          },
+          {
+            "legacyProfile": "MMZ",
+            "account": "MMZ",
+            "targetProfile": "MMZ",
+            "sourcePort": 47910
+          },
+          {
+            "legacyProfile": "saeed-emad",
+            "account": "Saeid",
+            "targetProfile": "Saeid",
+            "sourcePort": 47920
+          }
+        ]
+      },
+      {
+        "host": "Emad_PC_LIte",
+        "mode": "desktop",
+        "profiles": [
+          {
+            "legacyProfile": "default",
+            "account": "Emad",
+            "targetProfile": "Emad",
+            "sourcePort": 47831
+          }
+        ]
+      },
+      {
+        "host": "MMZ_Labtop",
+        "mode": "desktop",
+        "profiles": [
+          {
+            "legacyProfile": "default",
+            "account": "MMZ",
+            "targetProfile": "MMZ",
+            "sourcePort": 47831
+          },
+          {
+            "legacyProfile": "emad-mmz",
+            "account": "Emad",
+            "targetProfile": "Emad",
+            "sourcePort": 47921
+          },
+          {
+            "legacyProfile": "saeid-mmz",
+            "account": "Saeid",
+            "targetProfile": "Saeid",
+            "sourcePort": 47922
+          }
+        ]
+      },
+      {
+        "host": "Emad_PC_Ultimate",
+        "mode": "desktop",
+        "profiles": [
+          {
+            "legacyProfile": "default",
+            "account": "Emad",
+            "targetProfile": "Emad",
+            "sourcePort": 48834
+          },
+          {
+            "legacyProfile": "MMZ",
+            "account": "MMZ",
+            "targetProfile": "MMZ",
+            "sourcePort": 47836
+          },
+          {
+            "legacyProfile": "saeed-emad",
+            "account": "Saeid",
+            "targetProfile": "Saeid",
+            "sourcePort": 47834
+          }
+        ]
+      },
+      {
+        "host": "Emad_Server",
+        "mode": "headless",
+        "profiles": [
+          {
+            "legacyProfile": "default",
+            "account": "Emad",
+            "targetProfile": "Emad",
+            "sourcePort": 48833
+          },
+          {
+            "legacyProfile": "MMZ",
+            "account": "MMZ",
+            "targetProfile": "MMZ",
+            "sourcePort": 47835
+          },
+          {
+            "legacyProfile": "saeid-secondary",
+            "account": "Saeid",
+            "targetProfile": "Saeid",
+            "sourcePort": 48931
+          }
+        ]
+      },
+      {
+        "host": "Server_Amirreza",
+        "mode": "headless",
+        "profiles": [
+          {
+            "legacyProfile": "default",
+            "account": "Emad",
+            "targetProfile": "Emad",
+            "sourcePort": 48831
+          },
+          {
+            "legacyProfile": "MMZ",
+            "account": "MMZ",
+            "targetProfile": "MMZ",
+            "sourcePort": 47835
+          },
+          {
+            "legacyProfile": "saeid-secondary",
+            "account": "Saeid",
+            "targetProfile": "Saeid",
+            "sourcePort": 48931
+          }
+        ]
+      },
+      {
+        "host": "Saeid_PC",
+        "mode": "desktop",
+        "profiles": [
+          {
+            "legacyProfile": "default",
+            "account": "Saeid",
+            "targetProfile": "Saeid",
+            "sourcePort": 47831
+          },
+          {
+            "legacyProfile": "Emad",
+            "account": "Emad",
+            "targetProfile": "Emad",
+            "sourcePort": 47834
+          }
+        ]
+      },
+      {
+        "host": "Server_103",
+        "mode": "headless",
+        "profiles": [
+          {
+            "legacyProfile": "default",
+            "account": "Emad",
+            "targetProfile": "Emad",
+            "sourcePort": 48831
+          }
+        ]
+      }
+    ]
+  },
+  "displayVersion": "0.12.0.122"
+}

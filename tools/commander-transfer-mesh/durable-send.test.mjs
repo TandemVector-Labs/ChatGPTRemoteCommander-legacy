@@ -5,10 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+
+// Keep synthetic owner roots private independently of the developer's shell umask.
+process.umask(0o077);
 const cli=fileURLToPath(new URL('./durable-send.mjs',import.meta.url));
+function installedCli(root){
+ const target=path.join(root,'durable-send.mjs');
+ if(!fs.existsSync(target))fs.copyFileSync(cli,target,fs.constants.COPYFILE_EXCL);
+ return target;
+}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-function call(root,...args){const raw=execFileSync(process.execPath,[cli,...args],{encoding:'utf8',timeout:10000,env:{...process.env,COMMANDER_TRANSFER_HOME:root}}).trim();return JSON.parse(raw);}
+function call(root,...args){const raw=execFileSync(process.execPath,[installedCli(root),...args],{encoding:'utf8',timeout:10000,env:{...process.env,COMMANDER_TRANSFER_HOME:root}}).trim();return JSON.parse(raw);}
 async function done(root,peer,id){
  for(let i=0;i<200;i++){
   const r=call(root,'job-status','--peer',peer,'--id',id);
@@ -19,7 +27,7 @@ async function done(root,peer,id){
  throw Error('JOB_TIMEOUT');
 }
 test('durable job stages multi-MiB file without synchronous RPC timeout and publishes verified manifest',async()=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-durable-'));
+ const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-durable-')));
  try{
   const allowed=path.join(root,'source');fs.mkdirSync(allowed);
   fs.writeFileSync(path.join(root,'node.json'),JSON.stringify({alias:'PC'}));
@@ -61,7 +69,7 @@ test('durable job stages multi-MiB file without synchronous RPC timeout and publ
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 test('durable enqueue refuses source outside allowlisted root',()=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-durable-deny-'));
+ const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-durable-deny-')));
  try{
   const allow=path.join(root,'allowed');fs.mkdirSync(allow);
   fs.writeFileSync(path.join(root,'node.json'),JSON.stringify({alias:'PC'}));
@@ -69,4 +77,32 @@ test('durable enqueue refuses source outside allowlisted root',()=>{
   assert.throws(()=>call(root,'enqueue','--peer','Linux','--path',outside,'--source-root',allow,'--id','durable-unsafe-001'));
   assert.equal(fs.existsSync(path.join(root,'jobs','Linux','durable-unsafe-001.json')),false);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('exit observation never overwrites a journal published after the initial snapshot',()=>{
+ for(const oldStatus of ['VERIFYING','CANCEL_REQUESTED']){
+  const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-exit-snapshot-')));
+  try{
+   const id='stale-exit-001',dir=path.join(root,'jobs','Linux'),record=path.join(dir,id+'.json');
+   fs.mkdirSync(dir,{recursive:true});
+   const old={id,peer:'Linux',status:oldStatus,pid:2147483000,bytes:42,copiedBytes:42};
+   const terminal={...old,status:'PUBLISHED',sha256:'synthetic-terminal'};
+   fs.writeFileSync(record,JSON.stringify(old));
+   const shim=path.join(root,'exit-fixture.mjs');
+   // Synthetic journal transition only; never signal a real process.
+   fs.writeFileSync(shim,[
+    "import fs from 'node:fs';",
+    "const target="+JSON.stringify(record)+";",
+    "const terminal="+JSON.stringify(terminal)+";",
+    "const actual=process.kill;",
+    "process.kill=function(pid,sig){if(pid===2147483000&&sig===0){fs.writeFileSync(target+'.fixture',JSON.stringify(terminal),{flag:'wx'});fs.renameSync(target+'.fixture',target);const e=Error('fixture worker exited');e.code='ESRCH';throw e;}return actual.call(process,pid,sig);};"
+   ].join('\n'));
+   const r=JSON.parse(execFileSync(process.execPath,['--import',pathToFileURL(shim).href,installedCli(root),'job-status','--peer','Linux','--id',id],{
+    env:{...process.env,COMMANDER_TRANSFER_HOME:root},encoding:'utf8',timeout:6000
+   }));
+   assert.equal(r.status,'PUBLISHED');
+   assert.equal(r.sha256,'synthetic-terminal');
+   assert.deepEqual(JSON.parse(fs.readFileSync(record,'utf8')),terminal);
+  }finally{fs.rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+ }
 });

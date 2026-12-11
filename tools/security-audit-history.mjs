@@ -27,3 +27,20 @@ export function isVerifiedSyntheticNotionBearer(type,matched,origin){
     notionFixtureCommits.has(origin?.commit) &&
     origin?.file===notionFixtureFile;
 }
+
+// Qualification must not silently download thousands of historical objects or
+// report a complete scan of a shallow/incomplete checkout. The caller owns
+// repository acquisition; this check is read-only and discloses only counts.
+export function assertCompleteAuditHistory(runGit){
+  if(typeof runGit!=='function')throw Error('SECURITY_AUDIT_HISTORY_PROBE_INVALID');
+  const shallow=runGit(['rev-parse','--is-shallow-repository']);
+  if(typeof shallow!=='string')throw Error('SECURITY_AUDIT_HISTORY_PROBE_INVALID');
+  if(shallow.trim()==='true')throw Error('SECURITY_AUDIT_SHALLOW_HISTORY');
+  if(shallow.trim()!=='false')throw Error('SECURITY_AUDIT_HISTORY_PROBE_INVALID');
+  const missing=runGit(['rev-list','--objects','--quiet','--missing=print','--all']);
+  if(typeof missing!=='string')throw Error('SECURITY_AUDIT_HISTORY_PROBE_INVALID');
+  const entries=missing.split(/\r?\n/).filter(Boolean);
+  if(entries.some(line=>!/^\?(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(line)))
+    throw Error('SECURITY_AUDIT_HISTORY_PROBE_INVALID');
+  if(entries.length)throw Error('SECURITY_AUDIT_HISTORY_INCOMPLETE missing='+entries.length);
+}

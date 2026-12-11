@@ -1,0 +1,126 @@
+name: RC012 official upstream Tunnel qualification (NoPromote)
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/rc012-official-tunnel-upstream-qa.yml"
+      - "tools/tunnel-client-pin.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  official-tunnel-artifact:
+    name: "Official v0.0.21 / ${{ matrix.os }} / ${{ matrix.asset_platform }}"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            asset_platform: linux-amd64
+          - os: ubuntu-24.04
+            asset_platform: windows-amd64
+          - os: ubuntu-24.04
+            asset_platform: linux-arm64
+          - os: ubuntu-24.04
+            asset_platform: windows-arm64
+          - os: windows-latest
+            asset_platform: windows-amd64
+    steps:
+      - name: Checkout Commander candidate pin
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: commander-pin
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Checkout exact official OpenAI release source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: openai/tunnel-client
+          path: upstream
+          ref: v0.0.21
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Verify official release using its OWN provenance and archive verifiers
+        shell: bash
+        working-directory: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RC_RELEASE: v0.0.21
+          RC_SOURCE_SHA: 714f2d67844b660af25754f1d19b0360b346b13b
+          RC_PLATFORM: ${{ matrix.asset_platform }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RC_SOURCE_SHA"
+          test "$(cat pkg/version/VERSION)" = "${RC_RELEASE#v}"
+          stem="tunnel-client-${RC_RELEASE}-${RC_PLATFORM}"
+          bundle="tunnel-client-${RC_RELEASE}-provenance.sigstore.json"
+          mkdir -p release-evidence
+          gh release download "$RC_RELEASE" --repo openai/tunnel-client \
+            --dir release-evidence \
+            --pattern "${stem}.zip" \
+            --pattern "${stem}.spdx.json" \
+            --pattern "${stem}-licenses.txt" \
+            --pattern "SHA256SUMS.txt" \
+            --pattern "$bundle"
+          for file in "${stem}.zip" "${stem}.spdx.json" "${stem}-licenses.txt" "SHA256SUMS.txt" "$bundle"; do
+            test -s "release-evidence/$file"
+          done
+          pushd release-evidence
+          for subject in "${stem}.zip" "${stem}.spdx.json" "${stem}-licenses.txt" "SHA256SUMS.txt"; do
+            gh attestation verify "$subject" \
+              --bundle "$bundle" \
+              --repo openai/tunnel-client \
+              --signer-workflow openai/tunnel-client/.github/workflows/release.yml \
+              --source-ref "refs/tags/${RC_RELEASE}" \
+              --source-digest "$RC_SOURCE_SHA" \
+              --signer-digest "$RC_SOURCE_SHA" \
+              --predicate-type https://slsa.dev/provenance/v1 \
+              --deny-self-hosted-runners
+          done
+          popd
+          # Compare the candidate pin against the independently signed vendor assets.
+          python - "$RC_PLATFORM" "$RC_SOURCE_SHA" "$RC_RELEASE" "$stem" <<'PY'
+          import hashlib, json, pathlib, sys
+          platform, source, release, stem = sys.argv[1:]
+          root = pathlib.Path("release-evidence")
+          pin = json.loads(pathlib.Path("../commander-pin/tools/tunnel-client-pin.json").read_text(encoding="utf-8"))
+          def digest(p):
+              with p.open("rb") as f:
+                  return hashlib.file_digest(f, "sha256").hexdigest()
+          assert pin["schema"] == 1 and pin["version"] == release[1:]
+          assert pin["releaseTag"] == release and pin["upstreamCommit"] == source
+          assert pin["sha256sumsSha256"] == digest(root / "SHA256SUMS.txt")
+          asset = pin["assets"][platform]
+          assert asset["file"] == stem + ".zip"
+          assert asset["sha256"] == digest(root / asset["file"])
+          doc = json.loads((root / (stem + ".spdx.json")).read_text(encoding="utf-8"))
+          ext = ".exe" if platform.startswith("windows-") else ""
+          assert asset["binary"] == "tunnel-client" + ext
+          for name, key in [(asset["binary"], "binarySha256"), ("cloudflared" + ext, "cloudflaredSha256")]:
+              entries = [f for f in doc["files"] if f["fileName"].removeprefix("./") == name]
+              assert len(entries) == 1, name
+              digests = [c["checksumValue"] for c in entries[0]["checksums"] if c["algorithm"] == "SHA256"]
+              assert digests == [asset[key]], name
+          print("RC012_CANDIDATE_PIN_MATCHES_SIGNED_VENDOR_PASS")
+          PY
+          # Upstream verifier sorts Path case-insensitively on Windows, but
+          # SPDX file names use a case-sensitive string order. Verify both
+          # platform ZIP/SBOM artifacts on Linux with official upstream code;
+          # the Windows runner still verifies signed provenance independently.
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            bash scripts/verify_release_archive.sh \
+              --flavor client \
+              --archive "$PWD/release-evidence/${stem}.zip" \
+              --sbom "$PWD/release-evidence/${stem}.spdx.json" \
+              --checksums "$PWD/release-evidence/SHA256SUMS.txt"
+            echo RC012_OFFICIAL_TUNNEL_BYTES_AND_SBOM_PASS
+          else
+            echo RC012_OFFICIAL_TUNNEL_WINDOWS_PROVENANCE_PASS
+          fi

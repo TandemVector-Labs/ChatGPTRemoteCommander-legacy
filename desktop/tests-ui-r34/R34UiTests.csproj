@@ -9,5 +9,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../RemoteCommanderDashboard/DashboardChrome.cs" Link="DashboardChrome.cs"/>
+    <Compile Include="../RemoteCommanderDashboard/ProfileHealthEvidence.cs" Link="ProfileHealthEvidence.cs"/>
+    <Compile Include="../RemoteCommanderDashboard/BrowserExecutableGate.cs" Link="BrowserExecutableGate.cs"/>
+    <Compile Include="../RemoteCommanderDashboard/DashboardRoutingFiles.cs" Link="DashboardRoutingFiles.cs"/>
   </ItemGroup>
 </Project>
