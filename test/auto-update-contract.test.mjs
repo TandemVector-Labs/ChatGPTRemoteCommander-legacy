@@ -120,7 +120,7 @@ test('R230 real updater helper execution leaves arbitrary legacy projection sent
        linuxFn,
        'ensure_project_provider'
      ].join('\n');
-     result=spawnSync('bash',['-c',command,'--',sandbox,promote?'1':'0'],{encoding:'utf8',timeout:15000});
+     result=spawnSync('bash',['-s','--',sandbox,promote?'1':'0'],{input:command,encoding:'utf8',timeout:15000});
    }else{
      return t.skip('R230 native execution is required only on Windows and Linux');
    }
@@ -998,7 +998,7 @@ test('R234 Linux work-plugin updater preserves arbitrary owner data and retains 
     func,
     'sync_work_plugin_projection "$3" "$4" "$5"'
   ].join('\n');
-  const invoke=()=>spawnSync('bash',['-c',bash,'--',backup,data,project,version,commit],{encoding:'utf8',timeout:15000});
+  const invoke=()=>spawnSync('bash',['-s','--',backup,data,project,version,commit],{input:bash,encoding:'utf8',timeout:15000});
   const first=invoke();
   assert.equal(first.error,undefined,first.error?.message);
   assert.equal(first.status,0,first.stderr+' '+first.stdout);
@@ -1052,7 +1052,7 @@ test('R254 Linux plugin post-verify failure preserves owner data and quarantines
  func,
  'sync_work_plugin_projection "$3" "$4" "$5"'
  ].join('\n');
- const invoke=()=>spawnSync('bash',['-c',script,'--',backup,data,project,version,commit],{encoding:'utf8',timeout:15000});
+ const invoke=()=>spawnSync('bash',['-s','--',backup,data,project,version,commit],{input:script,encoding:'utf8',timeout:15000});
  const result=invoke();
  assert.equal(result.error,undefined,result.error?.message);
  assert.notEqual(result.status,0,'fault-injected post-verify must fail closed');
@@ -1071,4 +1071,119 @@ test('R254 Linux plugin post-verify failure preserves owner data and quarantines
  assert.notEqual(retry.status,0);
  assert.match(retry.stdout,/prior-snapshot-or-quarantine-awaiting-owner/);
  assert.equal(fs.readdirSync(parent).filter(n=>n.startsWith('.chatgpt-remote-commander.failed-')).length,1);
+});
+
+async function runLocalProbe(tool,args){
+ return new Promise((resolve,reject)=>{
+  const child=spawn(process.execPath,[path.join(root,'tools',tool),...args],{stdio:['ignore','pipe','pipe'],windowsHide:true,timeout:10000});
+  let stdout='',stderr='';
+  child.stdout.on('data',b=>stdout+=b);
+  child.stderr.on('data',b=>stderr+=b);
+  child.on('error',reject);
+  child.on('close',code=>resolve({code,stdout,stderr}));
+ });
+}
+async function withLocalProbeServer(t,handler){
+ const http=await import('node:http');
+ const server=http.createServer(handler);
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+ t.after(()=>new Promise(resolve=>server.close(resolve)));
+ return 'http://127.0.0.1:'+server.address().port;
+}
+test('local Router Status denies caller-selected endpoints without a network request',async()=>{
+  const rejected=await runLocalProbe('router-status.mjs',[
+    '--url','http://127.0.0.1:47832/router/status','--port','47832'
+  ]);
+  assert.notEqual(rejected.code,0);
+  assert.match(rejected.stderr,/ROUTER_STATUS_URL_DENIED/);
+});
+test('local hardware selftest CLI admits only its fixed MCP endpoint',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-selftest-endpoint-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const config=path.join(dir,'config.json');
+ fs.writeFileSync(config,'{}');
+ let count=0;
+ const origin=await withLocalProbeServer(t,(req,res)=>{
+  count++;
+  res.setHeader('content-type','application/json');
+  res.end(JSON.stringify({jsonrpc:'2.0',result:{structuredContent:{instance:{profile:'default'},version:'fixture',deviceName:'fixture'}}}));
+ });
+ const good=await runLocalProbe('hardware-selftest.mjs',['--url',origin+'/mcp','--config',config]);
+ assert.equal(good.code,0,good.stderr);
+ assert.match(good.stdout,/HARDWARE_SELFTEST_PASS/);
+ assert.equal(count,1);
+ for(const route of ['/other/mcp','/mcp?probe=1','/mcp#fragment']){
+  const bad=await runLocalProbe('hardware-selftest.mjs',['--url',origin+route,'--config',config]);
+  assert.notEqual(bad.code,0,'unexpected endpoint accepted: '+route);
+  assert.match(bad.stderr,/SELFTEST_LOOPBACK_ONLY/);
+ }
+ assert.equal(count,1,'denied endpoints must not issue a request');
+});
+
+test('hardware selftest keeps all RPCs on the fixed local route and refuses redirects',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-selftest-transport-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const config=path.join(dir,'config.json');
+ fs.writeFileSync(config,JSON.stringify({durableWorkflows:{enabled:true}}));
+ const seen=[];
+ let redirected=0,redirect=false;
+ const destination=await withLocalProbeServer(t,(req,res)=>{redirected++;res.end('{}');});
+ const origin=await withLocalProbeServer(t,async(req,res)=>{
+  let body='';
+  for await(const chunk of req)body+=chunk;
+  const rpc=JSON.parse(body);
+  seen.push([req.method,req.url,rpc.params.name]);
+  if(redirect){res.writeHead(302,{location:destination+'/mcp'});res.end();return;}
+  const data=rpc.params.name==='system_status'
+   ?{instance:{profile:'default'},version:'fixture',deviceName:'fixture'}
+   :{ok:true,databaseIntegrity:'ok',databaseSchemaVersion:1};
+  res.setHeader('content-type','application/json');
+  res.end(JSON.stringify({jsonrpc:'2.0',id:rpc.id,result:{structuredContent:data}}));
+ });
+ const args=['--url',origin+'/mcp','--config',config];
+ const good=await runLocalProbe('hardware-selftest.mjs',args);
+ assert.equal(good.code,0,good.stderr);
+ assert.deepEqual(seen,[['POST','/mcp','system_status'],['POST','/mcp','workflow_health']]);
+ redirect=true;
+ const bad=await runLocalProbe('hardware-selftest.mjs',args);
+ assert.notEqual(bad.code,0);
+ assert.equal(redirected,0,'redirect must not contact destination');
+});
+
+test('hardware selftest bounds chunked response before EOF and rejects oversized declared response', async t => {
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-selftest-bounded-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const config=path.join(dir,'config.json');
+ fs.writeFileSync(config,'{}');
+ let declared=false;
+ const origin=await withLocalProbeServer(t,(req,res)=>{
+  res.setHeader('content-type','application/json');
+  if(declared) res.setHeader('content-length',2*1024*1024+1);
+  res.write(Buffer.alloc(2*1024*1024+1,0x20));
+  // No EOF: the client must cancel, rather than waiting for the timeout.
+ });
+ const args=['--url',origin+'/mcp','--config',config,'--timeout-ms','1500'];
+ for(const mode of [false,true]){
+  declared=mode;
+  const result=await runLocalProbe('hardware-selftest.mjs',args);
+  assert.notEqual(result.code,0);
+  assert.match(result.stderr,/SELFTEST_RESPONSE_TOO_LARGE/);
+ }
+});
+
+test('hardware selftest preserves UTF-8 across streamed chunk boundaries',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-selftest-utf8-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const config=path.join(dir,'config.json');
+ fs.writeFileSync(config,'{}');
+ const origin=await withLocalProbeServer(t,(req,res)=>{
+  const bytes=Buffer.from(JSON.stringify({jsonrpc:'2.0',result:{structuredContent:{instance:{profile:'default'},version:'fixture',deviceName:'سالم'}}}));
+  const i=bytes.indexOf(Buffer.from('س'))+1;
+  res.setHeader('content-type','application/json');
+  res.write(bytes.subarray(0,i));
+  setImmediate(()=>res.end(bytes.subarray(i)));
+ });
+ const result=await runLocalProbe('hardware-selftest.mjs',['--url',origin+'/mcp','--config',config,'--expected-device','سالم']);
+ assert.equal(result.code,0,result.stderr);
+ assert.match(result.stdout,/HARDWARE_SELFTEST_PASS/);
 });
