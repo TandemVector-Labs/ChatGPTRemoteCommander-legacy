@@ -47,8 +47,12 @@ test('owner-scoped production default root succeeds without fixture authorizatio
   const previous=process.env[key];
   try {
     process.env[key]=base;
+    const expected=path.join(base,
+      process.platform==='win32' ? 'ChatGPTRemoteCommander' : 'chatgpt-remote-commander',
+      'browser-companion');
+    if(process.platform==='win32') await mkdir(expected,{recursive:true});
     const root=defaultBrowserCompanionRoot();
-    if(process.platform==='win32') await mkdir(root,{recursive:true});
+    assert.equal(root,expected);
     const receipt=await productionWriteBrowserCompanionMonitor(root,{
       identity:{deviceName:'fixture',profile:'default'}
     },{now:()=>7100});
