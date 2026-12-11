@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
-import {isVerifiedSyntheticNotionBearer} from '../tools/security-audit-history.mjs';
+import {isVerifiedSyntheticNotionBearer,isVerifiedHistoricalPrivateKeyLiteral} from '../tools/security-audit-history.mjs';
 
 function git(args, options = {}) {
   const result = spawnSync('git', args, {
@@ -44,8 +44,13 @@ function makeHistoryScanner(rules) {
     for (const [name, pattern] of rules) {
       const flags = pattern.flags.includes('g') ? pattern.flags : pattern.flags + 'g';
       const finder = new RegExp(pattern.source, flags);
-      for (const match of sample.matchAll(finder)) {
-        if (isVerifiedSyntheticNotionBearer(name, match[0], {commit:currentCommit,file:currentFile})) continue;
+      // A PEM header marker has no cross-line tokens; evaluating the current
+      // line avoids re-reporting a fingerprinted literal from the lookbehind.
+      const scanText=name==='Private key block'?line:sample;
+      for (const match of scanText.matchAll(finder)) {
+        const origin={commit:currentCommit,file:currentFile};
+        if (isVerifiedSyntheticNotionBearer(name, match[0], origin)) continue;
+        if (isVerifiedHistoricalPrivateKeyLiteral(name,line,origin)) continue;
         hits.add(name);
       }
     }
@@ -68,6 +73,21 @@ function makeHistoryScanner(rules) {
     }
   };
 }
+// Fail-closed self-test: only the exact old literal line/commit/file may be
+// skipped. A different PEM-looking line remains a finding even in that commit.
+const fixtureMarker='-----BEGIN ' + 'PRIVATE KEY-----';
+const auditProvenance='commit eea2acb9b1c24e6417692b0cac23f32a5298e271\n'
+  +'diff --git a/test/security-audit.mjs b/test/security-audit.mjs\n';
+const knownLiteral=makeHistoryScanner(patterns);
+const historicalLiteralLine="+  '"+fixtureMarker+"',\n";
+knownLiteral.write(auditProvenance+historicalLiteralLine);
+if(knownLiteral.finish().has('Private key block'))
+  throw new Error('SECURITY_AUDIT_LITERAL_PROVENANCE_REGRESSION');
+const unknownPem=makeHistoryScanner(patterns);
+unknownPem.write(auditProvenance+historicalLiteralLine.replace("',\n","' ,\n"));
+if(!unknownPem.finish().has('Private key block'))
+  throw new Error('SECURITY_AUDIT_REAL_PEM_DETECTION_REGRESSION');
+
 const boundaryProbe = makeHistoryScanner(patterns);
 boundaryProbe.write('tunnel' + '_0123456789abcdef');
 boundaryProbe.write('0123456789abcdef\nBearer \n');
