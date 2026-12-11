@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
 const repository = process.cwd();
@@ -34,6 +35,12 @@ function fixture(t) {
     'tools/gui-control-linux.py', 'tools/install-gnome-gui-extension.sh'];
   for (const name of requiredScripts) write(path.join(source, name), '#!/bin/sh\nprintf unexpected > "$RC_INSTALL_EFFECTS"\nexit 91\n', true);
   write(path.join(source, 'auto-update-linux.sh'), '#!/bin/sh\nprintf updater > "$RC_INSTALL_EFFECTS"\nexit 91\n', true);
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64';
+  const fixtureBinary = '#!/bin/sh\nprintf "0.0.15+a390c168ff1b2d14e73a95991c186c6aba3ff5a0 (git sha: a390c168ff1b2d14e73a95991c186c6aba3ff5a0)\\n"\n';
+  const fixturePinFile = path.join(source, 'tools/tunnel-client-pin.json');
+  const fixturePin = JSON.parse(fs.readFileSync(fixturePinFile, 'utf8'));
+  fixturePin.linuxAssets[arch] = { assetSha256: 'a'.repeat(64), binarySha256: createHash('sha256').update(fixtureBinary).digest('hex') };
+  write(fixturePinFile, JSON.stringify(fixturePin) + '\n');
   const git = (...args) => run('git', args, { cwd: source });
   git('init'); git('config', 'user.name', 'Installer Fixture'); git('config', 'user.email', 'fixture@example.invalid');
   git('add', '.'); git('commit', '-m', 'fixture');
@@ -41,8 +48,15 @@ function fixture(t) {
   write(path.join(source, 'updated.txt'), 'new source revision\n');
   git('add', 'updated.txt'); git('commit', '-m', 'fixture update');
   const commit = git('rev-parse', 'HEAD');
-  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64';
-  write(path.join(target, `tools/tunnel-client-v0.0.15-linux-${arch}/tunnel-client`), '#!/bin/sh\nprintf "0.0.15+a390c168ff1b2d14e73a95991c186c6aba3ff5a0 (git sha: a390c168ff1b2d14e73a95991c186c6aba3ff5a0)\\n"\n', true);
+  write(path.join(target, 'tools/tunnel-client-v0.0.15-linux-' + arch + '/tunnel-client'), fixtureBinary, true);
+  const fixtureAsset = 'tunnel-client-v0.0.15-linux-' + arch + '.zip';
+  const fixtureExe = path.join(target, 'tools', fixtureAsset.replace(/\.zip$/, ''), 'tunnel-client');
+  const pin = JSON.parse(fs.readFileSync(path.join(source, 'tools/tunnel-client-pin.json'), 'utf8'));
+  write(path.join(target, 'var/tunnel-client-installed.json'), JSON.stringify({
+    schema: 1, version: pin.version, releaseTag: pin.releaseTag, upstreamCommit: pin.upstreamCommit,
+    asset: fixtureAsset, assetSha256: 'a'.repeat(64),
+    binarySha256: createHash('sha256').update(fs.readFileSync(fixtureExe)).digest('hex')
+  }) + '\n');
   const bin = path.join(root, 'bin'), effects = path.join(root, 'unexpected-effects'), npmCalls = path.join(root, 'npm-calls');
   write(path.join(bin, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$RC_INSTALL_NPM_CALLS"\nexit 0\n', true);
   for (const name of ['curl', 'systemctl', 'nohup', 'gnome-extensions']) {
