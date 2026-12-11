@@ -6,6 +6,37 @@ import { randomUUID } from 'node:crypto';
 
 const MAX_BYTES = 64 * 1024;
 
+// Restrict exported writer paths to the owner's fixed, application-scoped state
+// directory. Synthetic test fixtures must explicitly opt in to a subtree of
+// the operating system's temporary directory; arbitrary absolute paths are
+// not an authority to replace or chmod monitor files.
+function confinedBrowserCompanionRoot(root, {
+  platform = process.platform, allowTemporaryFixture = false
+} = {}) {
+  if (platform !== process.platform) throw new Error('BROWSER_COMPANION_ROOT_INVALID');
+  const flavor = platform === 'win32' ? path.win32 : path.posix;
+  if (typeof root !== 'string' || root.length > 4096 || root.includes('\0') ||
+      !flavor.isAbsolute(root)) throw new Error('BROWSER_COMPANION_ROOT_INVALID');
+  const components = platform === 'win32' ? root.split(/[\\/]/) : root.split('/');
+  if (components.includes('..')) throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
+  const normalized = flavor.resolve(root);
+  if (normalized === flavor.parse(normalized).root)
+    throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
+
+  const ownerRoot = defaultBrowserCompanionRoot({platform});
+  if (ownerRoot && flavor.isAbsolute(ownerRoot) &&
+      normalized === flavor.resolve(ownerRoot)) return normalized;
+
+  if (allowTemporaryFixture) {
+    const fixtureBase = flavor.resolve(os.tmpdir());
+    const relative = flavor.relative(fixtureBase, normalized);
+    if (relative && relative !== '..' &&
+        !relative.startsWith('..' + flavor.sep) &&
+        !flavor.isAbsolute(relative)) return normalized;
+  }
+  throw new Error('BROWSER_COMPANION_ROOT_UNSAFE');
+}
+
 export function defaultBrowserCompanionRoot({ platform = process.platform, env = process.env, home = os.homedir() } = {}) {
   if (platform === 'win32') {
     const local = env.LOCALAPPDATA;
@@ -163,7 +194,8 @@ export function sanitizeMonitorSnapshot(input, now = Date.now()) {
 }
 
 export async function writeBrowserCompanionMonitor(root, input, options = {}) {
-  const guard = await provePrivateRoot(root, options);
+  const safeRoot = confinedBrowserCompanionRoot(root, options);
+  const guard = await provePrivateRoot(safeRoot, options);
   try {
     const snapshot = sanitizeMonitorSnapshot(input, options.now?.() ?? Date.now());
     const data = JSON.stringify(snapshot) + '\n';
@@ -193,13 +225,13 @@ export async function writeBrowserCompanionMonitor(root, input, options = {}) {
     }
     if (guard.fd) {
       let current;
-      try { current = await lstat(root); }
+      try { current = await lstat(safeRoot); }
       catch { throw new Error('BROWSER_COMPANION_ROOT_CHANGED'); }
       if (!current.isDirectory() || current.isSymbolicLink() ||
           current.dev !== guard.inode.dev || current.ino !== guard.inode.ino)
         throw new Error('BROWSER_COMPANION_ROOT_CHANGED');
     }
-    return { target: flavor.join(root, 'commander-monitor.json'),
+    return { target: flavor.join(safeRoot, 'commander-monitor.json'),
       bytes: Buffer.byteLength(data), observedAtEpochMs: snapshot.observedAtEpochMs };
   } finally { if (guard.fd) await guard.fd.close(); }
 }

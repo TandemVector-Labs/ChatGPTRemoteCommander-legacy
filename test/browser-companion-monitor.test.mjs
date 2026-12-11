@@ -4,11 +4,62 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdtemp, mkdir, readFile, stat, rm, symlink, rename, chmod } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { defaultBrowserCompanionRoot, sanitizeMonitorSnapshot, writeBrowserCompanionMonitor } from '../src/browser-companion-monitor.mjs';
+import { defaultBrowserCompanionRoot, sanitizeMonitorSnapshot,
+  writeBrowserCompanionMonitor as productionWriteBrowserCompanionMonitor
+} from '../src/browser-companion-monitor.mjs';
+// Existing fixtures exercise the real writer with a narrowly confined temp
+// root; application callers cannot opt into arbitrary filesystem locations.
+const writeBrowserCompanionMonitor = (root, snapshot, options = {}) =>
+  productionWriteBrowserCompanionMonitor(root, snapshot, {
+    ...options, allowTemporaryFixture: true
+  });
 
 test('default roots are platform-separated from Chromium profile data',()=>{
   assert.equal(defaultBrowserCompanionRoot({platform:'win32',env:{LOCALAPPDATA:'C:\\Users\\u\\AppData\\Local'},home:'C:\\Users\\u'}),'C:\\Users\\u\\AppData\\Local\\ChatGPTRemoteCommander\\browser-companion');
   assert.equal(defaultBrowserCompanionRoot({platform:'linux',env:{XDG_STATE_HOME:'/tmp/state'},home:'/home/u'}),'/tmp/state/chatgpt-remote-commander/browser-companion');
+});
+
+test('untrusted arbitrary root is refused before touching filesystem', async()=>{
+  const base=await mkdtemp(path.join(os.tmpdir(),'rc-monitor-refuse-root-'));
+  try{
+    await assert.rejects(
+      productionWriteBrowserCompanionMonitor(base,{identity:{deviceName:'x'}}),
+      /BROWSER_COMPANION_ROOT_UNSAFE/
+    );
+    await assert.rejects(
+      productionWriteBrowserCompanionMonitor(path.join(base,'outside'),
+        {identity:{deviceName:'x'}}),
+      /BROWSER_COMPANION_ROOT_UNSAFE/
+    );
+    await assert.rejects(
+      productionWriteBrowserCompanionMonitor(
+        base + path.sep + '..' + path.sep + 'attacker', {identity:{deviceName:'x'}},
+        {allowTemporaryFixture:true}
+      ), /BROWSER_COMPANION_ROOT_UNSAFE/
+    );
+    assert.equal(existsSync(path.join(base,'commander-monitor.json')),false);
+  } finally { await rm(base,{recursive:true,force:true}); }
+});
+
+test('owner-scoped production default root succeeds without fixture authorization', async()=>{
+  const base=await mkdtemp(path.join(os.tmpdir(),'rc-monitor-default-root-'));
+  const key=process.platform==='win32' ? 'LOCALAPPDATA' : 'XDG_STATE_HOME';
+  const previous=process.env[key];
+  try {
+    process.env[key]=base;
+    const root=defaultBrowserCompanionRoot();
+    if(process.platform==='win32') await mkdir(root,{recursive:true});
+    const receipt=await productionWriteBrowserCompanionMonitor(root,{
+      identity:{deviceName:'fixture',profile:'default'}
+    },{now:()=>7100});
+    const parsed=JSON.parse(await readFile(receipt.target,'utf8'));
+    assert.equal(parsed.observedAtEpochMs,7100);
+    assert.equal(parsed.kind,'COMMANDER_LIVE_MONITOR');
+  } finally {
+    if(previous===undefined) delete process.env[key];
+    else process.env[key]=previous;
+    await rm(base,{recursive:true,force:true});
+  }
 });
 
 test('monitor snapshot is bounded and strips untrusted extra fields',()=>{
