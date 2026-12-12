@@ -25,6 +25,15 @@ foreach($requestedProfile in $TargetProfile){
 $TargetProfile=@($TargetProfile|Select-Object -Unique)
 
 $Repo='https://github.com/GOD13emad/ChatGPTRemoteCommander.git'
+# Restrict the alternate origin to exact-source GitHub Actions of the Legacy
+# review repository. No arbitrary URL override or installed-host source switch.
+if($env:GITHUB_ACTIONS -ceq 'true' -and
+   $env:CI -ceq 'true' -and
+   $env:GITHUB_REPOSITORY -ceq 'TandemVector-Labs/ChatGPTRemoteCommander-legacy' -and
+   $env:REMOTE_COMMANDER_REPO_URL -ceq 'https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git' -and
+   $ExpectedCommit -cmatch '^[0-9a-f]{40}$'){
+  $Repo=$env:REMOTE_COMMANDER_REPO_URL
+}
 $StateRoot=Join-Path $env:LOCALAPPDATA 'ChatGPTRemoteCommander'
 $PauseFile=Join-Path $StateRoot 'maintenance\auto-update-paused.json'
 if(-not $Force -and (Test-Path -LiteralPath $PauseFile -PathType Leaf)){

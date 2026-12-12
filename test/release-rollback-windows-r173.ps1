@@ -124,8 +124,23 @@ if((Test-Path -LiteralPath $Root) -or (Test-Path -LiteralPath (Join-Path $OldLoc
 Assert-Head $Source $ExpectedCommit
 if((Get-Content (Join-Path $Source 'package.json') -Raw|ConvertFrom-Json).version -ne '0.10.23'){throw 'R173_CANDIDATE_VERSION'}
 New-Item -ItemType Directory -Path (Join-Path $Root 'STATE'),(Join-Path $Root 'ROAMING') -ErrorAction Stop|Out-Null
-& git.exe -c core.autocrlf=false clone --depth 1 --branch v0.10.20 https://github.com/GOD13emad/ChatGPTRemoteCommander.git $Install | Out-Host
-if($LASTEXITCODE -ne 0){throw 'R173_CLONE_FAIL'}
+# The retired historical branch name must not be restored as an active ref.
+# Fetch the immutable original baseline commit from the same allowlisted CI
+# repository as the exact candidate. This SHA is reachable but has no v0.10.20 ref.
+$ciOrigin='https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git'
+if($env:GITHUB_ACTIONS -cne 'true' -or
+   $env:GITHUB_REPOSITORY -cne 'TandemVector-Labs/ChatGPTRemoteCommander-legacy' -or
+   $env:REMOTE_COMMANDER_REPO_URL -cne $ciOrigin){throw 'R173_CI_SOURCE_REPO_DENIED'}
+& git.exe -c core.autocrlf=false init $Install | Out-Host
+if($LASTEXITCODE -ne 0){throw 'R173_INIT_FAIL'}
+& git.exe -C $Install config core.autocrlf false
+if($LASTEXITCODE -ne 0){throw 'R173_GIT_CONFIG_FAIL'}
+& git.exe -C $Install remote add origin $ciOrigin
+if($LASTEXITCODE -ne 0){throw 'R173_REMOTE_FAIL'}
+& git.exe -C $Install fetch --depth 1 --no-tags origin $Baseline | Out-Host
+if($LASTEXITCODE -ne 0){throw 'R173_BASELINE_FETCH_FAIL'}
+& git.exe -C $Install checkout --detach $Baseline | Out-Host
+if($LASTEXITCODE -ne 0){throw 'R173_BASELINE_CHECKOUT_FAIL'}
 Assert-Head $Install $Baseline
 $changed=@(git -C $Install status --porcelain --untracked-files=no)
 if($changed.Count -gt 0){
