@@ -98,6 +98,7 @@ function Start-RcTunnelWithRotatingLog(
     '--status-file',$StatusFile,
     '--max-bytes','8388608',
     '--max-files','3',
+    '--managed-tunnel',
     '--',
     $TunnelExe,'run',
     '--profile',$Profile,
