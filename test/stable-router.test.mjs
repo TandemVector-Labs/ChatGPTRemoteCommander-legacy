@@ -183,7 +183,7 @@ test('router refuses pre-created temporary state paths without overwriting exter
  }
 });
 
-test('router cleans up exclusively created state temp if its write fails',()=>{
+test('router retains exclusively created state temp if its write fails',()=>{
  const root=temp();
  const file=path.join(root,'router-state.json');
  const state={schema:1,profile:'test',generation:1,active:{port:44000,version:'test',commit:'a'.repeat(40),configSha256:'b'.repeat(64)}};
@@ -200,7 +200,7 @@ test('router cleans up exclusively created state temp if its write fails',()=>{
    assert.throws(()=>writeRouterStateAtomic(file,{...state,generation:2},1),/SYNTHETIC_IO_FAILURE/);
    assert.equal(triggered,true);
    assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).generation,1);
-   assert.deepEqual(fs.readdirSync(root).filter(name=>name.includes('.tmp-')),[]);
+   assert.equal(fs.readdirSync(root).filter(name=>name.includes('.tmp-')).length,1);
  }finally{
    fs.writeFileSync=originalWrite;
    fs.rmSync(root,{recursive:true,force:true});
@@ -256,7 +256,7 @@ test('router runtime metadata write failure releases listener and preserves stat
    assert.equal(tripped,true);
    assert.equal(fs.existsSync(runtimeFile),false);
    assert.equal(JSON.parse(fs.readFileSync(stateFile,'utf8')).generation,1);
-   assert.deepEqual(fs.readdirSync(root).filter(name=>name.includes('.tmp-')),[]);
+   assert.equal(fs.readdirSync(root).filter(name=>name.includes('.tmp-')).length,1);
    const fresh=http.createServer((_req,res)=>res.end('freed'));
    await new Promise((resolve,reject)=>{fresh.once('error',reject);fresh.listen(port,'127.0.0.1',resolve);});
    await close(fresh);
@@ -355,4 +355,37 @@ test('router rechecks its namespace after lock open to stop initial write ancest
   assert.equal(fs.existsSync(path.join(privateDir+'-moved','state.json')),false);
   assert.equal(fs.existsSync(path.join(outside,'state.json.write-lock')),false);
  }finally{fs.openSync=originalOpen;fs.rmSync(root,{recursive:true,force:true});}
+});
+test('router preserves post-create replacement and original owner data after failed write',()=>{
+ const root=temp(),file=path.join(root,'router-state.json');
+ const state={schema:1,profile:'test',generation:1,active:{port:44000,version:'test',commit:'a'.repeat(40),configSha256:'b'.repeat(64)}};
+ const originalWrite=fs.writeFileSync;
+ let injected=false,tempName=null,movedName=null;
+ try{
+   writeRouterStateAtomic(file,state);
+   fs.writeFileSync=function(target,...args){
+     if(typeof target==='number'&&!injected){
+       injected=true;
+       originalWrite(target,...args);
+       fs.closeSync(target);
+       const matches=fs.readdirSync(root).filter(n=>n.startsWith('router-state.json.tmp-'));
+       assert.equal(matches.length,1);
+       tempName=path.join(root,matches[0]);
+       movedName=tempName+'.owner-moved';
+       fs.renameSync(tempName,movedName);
+       originalWrite(tempName,'OTHER_OWNER_REPLACEMENT_SENTINEL');
+       throw new Error('SYNTHETIC_POSTCREATE_NAME_REPLACEMENT');
+     }
+     return originalWrite(target,...args);
+   };
+   assert.throws(()=>writeRouterStateAtomic(file,{...state,generation:2},1),
+     /SYNTHETIC_POSTCREATE_NAME_REPLACEMENT/);
+   assert.equal(injected,true);
+   assert.equal(fs.readFileSync(tempName,'utf8'),'OTHER_OWNER_REPLACEMENT_SENTINEL');
+   assert.equal(JSON.parse(fs.readFileSync(movedName,'utf8')).generation,2);
+   assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).generation,1);
+ }finally{
+   fs.writeFileSync=originalWrite;
+   fs.rmSync(root,{recursive:true,force:true});
+ }
 });

@@ -66,17 +66,18 @@ export function readRouterState(file) {
 // Pin both Router state and runtime metadata writes to exclusive 0600 descriptors.
 function writeAtomicPrivateJson(file,value) {
   const tmp=file+'.tmp-'+process.pid+'-'+randomBytes(12).toString('hex');
-  let fd,created=false;
+  let fd;
   try {
     fd=fs.openSync(tmp,'wx',0o600);
-    created=true;
     fs.writeFileSync(fd,JSON.stringify(value,null,2)+'\n',{encoding:'utf8'});
     fs.fsyncSync(fd);
     fs.closeSync(fd);fd=undefined;
     fs.renameSync(tmp,file);
   }catch(error){
     if(fd!==undefined){try{fs.closeSync(fd);}catch{}}
-    if(created){try{fs.unlinkSync(tmp);}catch{}}
+    // After creation the temp pathname can be replaced by a concurrent writer.
+    // Retain the private 0600 orphan for trusted owner reconciliation: unlink
+    // by a mutable name could delete another writer's unrelated data.
     throw error;
   }
 }
