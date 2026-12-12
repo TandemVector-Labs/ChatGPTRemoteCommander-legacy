@@ -294,7 +294,7 @@ test('router CAS serializes separate processes and rejects concurrent stale gene
    assert.throws(()=>writeRouterStateAtomic(file,competing,1),/ROUTER_GENERATION_CONFLICT/);
    writeRouterStateAtomic(file,{...next,generation:3},2);
    assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).generation,3);
-   assert.equal(fs.existsSync(file+'.write-lock'),false);
+   assert.equal(fs.existsSync(file+'.write-lock.sqlite'),true);
  }finally{fs.renameSync=oldRename;fs.rmSync(root,{recursive:true,force:true});}
 });
 
@@ -331,7 +331,7 @@ test('router rejects a group/world-writable nonsticky ancestor before first stat
   fs.mkdirSync(privateDir,{recursive:true,mode:0o700});fs.chmodSync(outer,0o777);
   assert.throws(()=>writeRouterStateAtomic(file,state),/ROUTER_STATE_UNTRUSTED_ANCESTOR/);
   assert.equal(fs.existsSync(file),false);
-  assert.equal(fs.existsSync(file+'.write-lock'),false);
+  assert.equal(fs.existsSync(file+'.write-lock.sqlite'),false);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
@@ -344,7 +344,7 @@ test('router rechecks its namespace after lock open to stop initial write ancest
   fs.mkdirSync(privateDir,{recursive:true,mode:0o700});fs.mkdirSync(outside,{mode:0o700});
   fs.writeFileSync(outsideFile,'OUTSIDE_SENTINEL');
   fs.openSync=function(p,...args){
-   if(!swapped&&p===file+'.write-lock'){
+   if(!swapped&&p===file+'.write-lock.sqlite'){
     swapped=true;fs.renameSync(privateDir,privateDir+'-moved');fs.symlinkSync(outside,privateDir,'dir');
    }
    return originalOpen.call(fs,p,...args);
@@ -353,7 +353,7 @@ test('router rechecks its namespace after lock open to stop initial write ancest
   assert.equal(swapped,true);
   assert.equal(fs.readFileSync(outsideFile,'utf8'),'OUTSIDE_SENTINEL');
   assert.equal(fs.existsSync(path.join(privateDir+'-moved','state.json')),false);
-  assert.equal(fs.existsSync(path.join(outside,'state.json.write-lock')),false);
+  assert.equal(fs.existsSync(path.join(outside,'state.json.write-lock.sqlite')),true);
  }finally{fs.openSync=originalOpen;fs.rmSync(root,{recursive:true,force:true});}
 });
 test('router preserves post-create replacement and original owner data after failed write',()=>{
@@ -388,4 +388,50 @@ test('router preserves post-create replacement and original owner data after fai
    fs.writeFileSync=originalWrite;
    fs.rmSync(root,{recursive:true,force:true});
  }
+});
+
+
+test('router SQLite native lock survives generations without pathname unlink',()=>{
+ const root=temp(),file=path.join(root,'state.json'),lock=file+'.write-lock.sqlite';
+ const state={schema:1,profile:'qa',generation:1,active:{port:41001,version:'qa',commit:'a'.repeat(40),configSha256:'b'.repeat(64)}};
+ const originalUnlink=fs.unlinkSync;
+ try{
+   fs.unlinkSync=function(p,...args){
+     if(p===lock)throw new Error('ROUTER_LOCK_PATH_UNLINK_ATTEMPT');
+     return originalUnlink.call(fs,p,...args);
+   };
+   writeRouterStateAtomic(file,state);
+   const before=fs.lstatSync(lock);
+   writeRouterStateAtomic(file,{...state,generation:2},1);
+   const after=fs.lstatSync(lock);
+   assert.equal(after.dev,before.dev);
+   assert.equal(after.ino,before.ino);
+   assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).generation,2);
+ }finally{fs.unlinkSync=originalUnlink;fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('POSIX router retains substituted SQLite lock on teardown',
+ {skip:process.platform==='win32'},()=>{
+ const root=temp(),file=path.join(root,'state.json'),lock=file+'.write-lock.sqlite';
+ const state={schema:1,profile:'qa',generation:1,active:{port:41001,version:'qa',commit:'a'.repeat(40),configSha256:'b'.repeat(64)}};
+ const originalRename=fs.renameSync;let swapped=false,moved=null;
+ try{
+   writeRouterStateAtomic(file,state);
+   fs.renameSync=function(src,dst){
+     const result=originalRename.apply(fs,arguments);
+     if(!swapped&&dst===file){
+       swapped=true;
+       moved=lock+'.first-owner';
+       originalRename(lock,moved);
+       fs.writeFileSync(lock,'OTHER_OWNER_SQLITE_LOCK_SENTINEL',{mode:0o600,flag:'wx'});
+     }
+     return result;
+   };
+   assert.throws(()=>writeRouterStateAtomic(file,{...state,generation:2},1),
+     /ROUTER_STATE_LOCK_TAMPERED/);
+   assert.equal(swapped,true);
+   assert.equal(fs.readFileSync(lock,'utf8'),'OTHER_OWNER_SQLITE_LOCK_SENTINEL');
+   assert.equal(fs.lstatSync(moved).isFile(),true);
+   assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).generation,2);
+ }finally{fs.renameSync=originalRename;fs.rmSync(root,{recursive:true,force:true});}
 });

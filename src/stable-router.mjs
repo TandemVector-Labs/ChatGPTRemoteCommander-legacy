@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const MAX_BODY = 16 * 1024 * 1024;
@@ -104,31 +105,51 @@ function assertTrustedRouterWriteAncestors(dir) {
   if(!parent.isDirectory()||parent.isSymbolicLink()) fail('ROUTER_STATE_UNTRUSTED_ANCESTOR');
   if(process.platform!=='win32' && (!safeOwner(parent)||(parent.mode&0o022))) fail('ROUTER_STATE_UNTRUSTED_PARENT');
 }
-// A local-filesystem, cooperative-writer mutex. Never auto-reclaim an orphan:
-// an uncertain prior writer must be reconciled before a new state transition.
+// SQLite's native OS-level database lock is persistent and never unlinked
+// by a mutable pathname. It serializes cooperating LOCAL filesystem writers;
+// a malicious same-UID directory replacement is NOT covered by this protocol.
 function withRouterStateWriteLock(file,action) {
   const dir=path.dirname(file);
   assertTrustedRouterWriteAncestors(dir);
-  const lock=file+'.write-lock';
-  let fd;
-  try { fd=fs.openSync(lock,'wx',0o600); }
-  catch(error){ if(error?.code==='EEXIST') fail('ROUTER_STATE_WRITE_LOCKED'); throw error; }
+  if(fs.existsSync(file+'.write-lock')) fail('ROUTER_STATE_WRITE_LOCKED');
+  const lock=file+'.write-lock.sqlite';
+  if(!fs.existsSync(lock)){
+    let fd;
+    try {fd=fs.openSync(lock,'wx',0o600);}
+    catch(error){
+      if(error?.code==='EEXIST') fail('ROUTER_STATE_WRITE_LOCKED');
+      throw error;
+    }finally{if(fd!==undefined)fs.closeSync(fd);}
+  }
+  if(localFile(file)!==file) fail('ROUTER_LOCAL_FILE_REQUIRED');
+  localFile(lock);
+  assertTrustedRouterWriteAncestors(dir);
+  const original=fs.lstatSync(lock);
+  if(!original.isFile()||original.nlink!==1
+    ||(process.platform!=='win32'&&(original.uid!==process.getuid()||(original.mode&0o077)!==0)))
+    fail('ROUTER_STATE_LOCK_TAMPERED');
+  let db,locked=false;
   try {
-    const owner=fs.fstatSync(fd);
-    if(!owner.isFile()||owner.nlink!==1) fail('ROUTER_STATE_LOCK_TAMPERED');
-    // The namespace may have changed after the initial localFile/ancestor
-    // checks but before exclusive lock creation. Fail closed before writing.
+    db=new DatabaseSync(lock,{timeout:0});
+    try{db.exec('BEGIN IMMEDIATE');locked=true;}
+    catch(error){
+      if(/database is locked/i.test(String(error?.message))) fail('ROUTER_STATE_WRITE_LOCKED');
+      throw error;
+    }
     if(localFile(file)!==file) fail('ROUTER_LOCAL_FILE_REQUIRED');
+    localFile(lock);
     assertTrustedRouterWriteAncestors(dir);
+    const current=fs.lstatSync(lock);
+    if(!current.isFile()||current.nlink!==1||current.dev!==original.dev||current.ino!==original.ino)
+      fail('ROUTER_STATE_LOCK_TAMPERED');
     return action();
-  }finally{
-    const owner=fs.fstatSync(fd);
-    let candidate;
-    try { candidate=fs.lstatSync(lock); } catch {}
-    const same=candidate?.isFile()&&candidate.nlink===1&&candidate.dev===owner.dev&&candidate.ino===owner.ino;
-    fs.closeSync(fd);
-    if(!same) fail('ROUTER_STATE_LOCK_TAMPERED');
-    fs.unlinkSync(lock);
+  }finally {
+    try{if(locked)db.exec('ROLLBACK');}
+    finally{if(db)db.close();}
+    // Never unlink/rename the lock name on release, including error paths.
+    const current=fs.lstatSync(lock);
+    if(!current.isFile()||current.nlink!==1||current.dev!==original.dev||current.ino!==original.ino)
+      fail('ROUTER_STATE_LOCK_TAMPERED');
   }
 }
 export function writeRouterStateAtomic(file,state,expectedGeneration=null) {
