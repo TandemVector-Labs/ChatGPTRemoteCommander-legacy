@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createBrowserController } from '../src/browser-tools.mjs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, delimiter } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 
 const config=()=>({instance:{profile:'default'},powerMode:{enabled:true,browserControl:{
  enabled:true,allowNavigate:true,allowInput:true,allowScreenshot:true,allowForegroundFallback:true,
@@ -184,4 +189,49 @@ test('TTL expiry during an in-flight mutation closes the helper after that one e
   assert.equal(status.leased,false);
   assert.equal(status.active,false);
   await assert.rejects(ctl.execute(ctx,'browser_click',{lease:begun.lease,selector:'#submit'}),/BROWSER_LEASE_REQUIRED_OR_EXPIRED/);
+});
+
+// Owned Browser R3 is not production-wired. JSON executable input is untrusted.
+const r3Helper=fileURLToPath(new URL('../experimental/owned-browser-r3/tools/browser-control.mjs',import.meta.url));
+function fixtureExecutableRequest(action, executable, options={}){
+ const root=mkdtempSync(join(tmpdir(),'tvl-r3-exec-policy-test-'));
+ try{
+   const profiles=join(root,'profiles');mkdirSync(profiles,{mode:0o700});
+   if(options.shadow)writeFileSync(join(root,process.platform==='win32'?'chrome.exe':'chromium'),'not a browser');
+   const env={...process.env,SBL_PROFILE_ROOT:profiles,
+     SBL_TRUSTED_BROWSER_EXECUTABLE:options.pin??'',
+     PATH:options.shadow?root+delimiter+(process.env.PATH??''):process.env.PATH};
+   const req={action,isolated:true,headless:true,profileDir:join(profiles,'qa')};
+   if(executable!==undefined)req.executable=executable;
+   const p=spawnSync(process.execPath,[r3Helper],{input:JSON.stringify(req),encoding:'utf8',env,timeout:6000});
+   assert.equal(p.error,undefined,String(p.error??''));assert.equal(p.status,0,p.stderr);
+   return JSON.parse(p.stdout.trim());
+ }finally{rmSync(root,{recursive:true,force:true});}
+}
+test('R3 fixture refuses existing executable supplied only by untrusted JSON',()=>{
+ const r=fixtureExecutableRequest('start',process.execPath);
+ assert.deepEqual({ok:r.ok,error:r.error},{ok:false,error:'BROWSER_EXECUTABLE_NOT_APPROVED'});
+});
+test('R3 fixture rejects PATH-shadowed executable selection',()=>{
+ const r=fixtureExecutableRequest('status',process.execPath,{shadow:true});
+ assert.equal(r.available,false);assert.equal(r.executable,null);
+});
+test('R3 fixture refuses owner-environment arbitrary executables outside known OS installs',()=>{
+ const r=fixtureExecutableRequest('status',process.execPath,{pin:process.execPath});
+ assert.equal(r.available,false);
+ assert.equal(r.executable,null);
+});
+test('R3 fixture default discovery never selects a caller-provided arbitrary binary',()=>{
+ const r=fixtureExecutableRequest('status',undefined,{pin:process.execPath});
+ assert.notEqual(r.executable,process.execPath);
+ if(!r.available)assert.equal(r.executable,null);
+ else assert.match(r.executable,/(chrome|chromium|msedge)/i);
+});
+
+test('R3 fixture rejects relative and empty JSON executable paths',()=>{
+ for(const exe of ['chrome','./chrome','../chrome','']){
+   const r=fixtureExecutableRequest('start',exe);
+   assert.equal(r.ok,false);
+   assert.equal(r.error,'BROWSER_EXECUTABLE_NOT_APPROVED');
+ }
 });

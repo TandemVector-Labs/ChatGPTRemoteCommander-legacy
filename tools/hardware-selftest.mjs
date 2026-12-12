@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import { validateHardwareSelftestEndpoint } from './hardware-selftest-endpoint.mjs';
-import { readBoundedHardwareResponse } from './hardware-selftest-response.mjs';
 
+const MAX_RESPONSE=2*1024*1024;
 function fail(code,detail=''){const e=new Error(detail?code+': '+detail:code);e.code=code;throw e;}
 function parse(argv){
   const o={timeoutMs:10000};
@@ -21,7 +21,29 @@ function parse(argv){
   return o;
 }
 async function readBounded(r){
-  const t=await readBoundedHardwareResponse(r);
+  if(Number(r.headers.get('content-length')||0)>MAX_RESPONSE){
+    await r.body?.cancel().catch(()=>{});
+    fail('SELFTEST_RESPONSE_TOO_LARGE');
+  }
+  let t='';
+  if(r.body){
+    const reader=r.body.getReader(), decoder=new TextDecoder();
+    let total=0, complete=false;
+    try{
+      while(true){
+        const {done,value}=await reader.read();
+        if(done){complete=true;break;}
+        total+=value.byteLength;
+        if(total>MAX_RESPONSE)fail('SELFTEST_RESPONSE_TOO_LARGE');
+        t+=decoder.decode(value,{stream:true});
+      }
+      t+=decoder.decode();
+    }finally{
+      if(!complete)await reader.cancel().catch(()=>{});
+      reader.releaseLock();
+    }
+  }
+  if(Buffer.byteLength(t)>MAX_RESPONSE)fail('SELFTEST_RESPONSE_TOO_LARGE');
   if(!r.ok)fail('SELFTEST_HTTP_'+r.status,t.slice(0,300));
   return t?JSON.parse(t):null;
 }

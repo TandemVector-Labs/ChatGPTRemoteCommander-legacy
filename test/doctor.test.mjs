@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
-import { parseArgs, runDoctor, validateEndpoint, readBounded } from '../tools/doctor.mjs';
+import { parseArgs, runDoctor, validateEndpoint } from '../tools/doctor.mjs';
 
 test('validateEndpoint accepts loopback MCP URLs', () => {
   assert.equal(validateEndpoint('http://127.0.0.1:47831/mcp').hostname, '127.0.0.1');
@@ -53,6 +53,32 @@ test('doctor rejects unsafe endpoint before making any HTTP request', async () =
   }
 });
 
+test('doctor refuses oversized streamed health response without declared length', async () => {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      for (let i = 0; i < 33; i += 1) res.write(Buffer.alloc(65536, 88));
+      res.end();
+    } else {
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [] } }));
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const endpoint = `http://127.0.0.1:${server.address().port}/mcp`;
+    const report = await runDoctor({ endpoint, timeoutMs: 2500 });
+    const health = report.checks.find(item => item.name === 'health');
+    assert.equal(health.ok, false);
+    assert.match(health.detail, /response too large/);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+test('runDoctor rejects malformed programmatic timeout before networking', async () => {
+  for (const timeoutMs of [0, -1, 499, 30001, NaN, Infinity, '5000']) {
+    await assert.rejects(() => runDoctor({ timeoutMs }), /between 500 and 30000/);
+  }
+});
 test('parseArgs enforces timeout bounds and known arguments', () => {
   assert.throws(() => parseArgs(['--timeout-ms', '20']), /between 500 and 30000/);
   assert.throws(() => parseArgs(['--wat']), /unknown argument/);
@@ -141,73 +167,4 @@ test('runDoctor reports missing core tool', async () => {
     assert.equal(report.ok, false);
     assert.match(report.checks.find((item) => item.name === 'tools/list').detail, /missing:/);
   });
-});
-
-test('doctor bounds actual streamed HTTP response bytes before retention', async () => {
-  const limit=2*1024*1024;
-  let chunks=0,closed=false,textCalled=0;
-  const body=(async function*(){
-    try{
-      chunks++;yield Buffer.alloc(limit-2,0x61);
-      chunks++;yield Buffer.alloc(3,0x62);
-      chunks++;yield Buffer.from('THIS_MUST_NOT_BE_READ');
-    }finally{closed=true;}
-  })();
-  await assert.rejects(readBounded({headers:{get:()=>null},body,text:async()=>{textCalled++;throw new Error('unbounded');}}),/response too large/);
-  assert.equal(chunks,2);
-  assert.equal(closed,true);
-  assert.equal(textCalled,0,'response.text must not buffer attacker-controlled body');
-});
-
-test('doctor rejects a single oversized chunk before retaining it', async () => {
-  let chunks=0;
-  const response={headers:{get:()=>null},body:(async function*(){
-    chunks++;yield Buffer.alloc(2*1024*1024+1);
-    chunks++;yield Buffer.from('unreachable');
-  })()};
-  await assert.rejects(readBounded(response),/response too large/);
-  assert.equal(chunks,1);
-});
-
-test('doctor honors early Content-Length cap without reading the response', async () => {
-  let reads=0;
-  const response={headers:{get:()=>String(2*1024*1024+1)},body:(async function*(){reads++;yield Buffer.from('never');})()};
-  await assert.rejects(readBounded(response),/response too large/);
-  assert.equal(reads,0);
-});
-
-test('doctor accepts exact streamed byte cap with split UTF-8 and zero-length body', async () => {
-  const limit=2*1024*1024;
-  const prefix=Buffer.from('سلام','utf8');
-  const body={headers:{get:()=>null},body:(async function*(){
-    yield prefix.subarray(0,3);yield prefix.subarray(3);yield Buffer.alloc(limit-prefix.length,0x61);
-  })()};
-  const output=await readBounded(body);
-  assert.equal(Buffer.byteLength(output),limit);
-  assert(output.startsWith('سلام'));
-  assert.equal(await readBounded({headers:{get:()=>null},body:null}),'');
-});
-
-test('doctor uses the bounded reader for every fetch path without network', async () => {
-  const original=globalThis.fetch;
-  let invoked=0,readBytes=0,closed=0;
-  globalThis.fetch=async()=>({
-    headers:{get:()=>null},ok:true,status:200,
-    body:(async function*(){
-      try{
-        invoked++;yield Buffer.alloc(2*1024*1024,0x61);
-        readBytes+=2*1024*1024;
-        yield Buffer.alloc(1,0x62);
-      }finally{closed++;}
-    })(),
-    text:()=>{throw new Error('UNBOUNDED_RESPONSE_TEXT_CALLED');}
-  });
-  try{
-    const report=await runDoctor({endpoint:'http://127.0.0.1:47831/mcp',timeoutMs:500});
-    assert.equal(report.ok,false);
-    assert.equal(report.checks.filter(x=>x.detail==='response too large').length,3);
-    assert.equal(invoked,3);
-    assert.equal(readBytes,3*2*1024*1024);
-    assert.equal(closed,3);
-  }finally{globalThis.fetch=original;}
 });

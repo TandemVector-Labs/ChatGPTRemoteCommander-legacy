@@ -12,40 +12,6 @@ import { validateHardwareSelftestEndpoint } from '../tools/hardware-selftest-end
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const read=f=>fs.readFileSync(path.join(root,f),'utf8');
 
-// Execute generated Bash qualification fixtures as private, owned script files,
-// never as data supplied to bash -c. Arguments remain separate argv data.
-// All files stay under the existing test-owned sandbox and are removed immediately.
-function runPrivateBashFixture(source, args, options, sandbox) {
-  assert.equal(path.dirname(path.resolve(sandbox)),path.resolve(os.tmpdir()),
-    'generated Bash fixture must remain under an owned OS-temp test sandbox');
-  assert.ok(typeof source==='string'&&source.startsWith('set -Eeuo pipefail'));
-  assert.ok(Array.isArray(args)&&args.every(value=>typeof value==='string'));
-  const stage=fs.mkdtempSync(path.join(sandbox,'.bash-fixture-'));
-  const file=path.join(stage,'fixture.sh');
-  try {
-    fs.writeFileSync(file,source,{encoding:'utf8',flag:'wx',mode:0o600});
-    return spawnSync('bash',[file,...args],options);
-  }finally{
-    fs.rmSync(stage,{recursive:true,force:true});
-  }
-}
-
-
-test('private Bash fixture treats untrusted argv as literal data, not shell commands',t=>{
-  if(process.platform!=='linux')return t.skip('native Bash fixture only');
-  const sandbox=fs.mkdtempSync(path.join(os.tmpdir(),'rc-bash-argv-safety-'));
-  t.after(()=>fs.rmSync(sandbox,{recursive:true,force:true}));
-  const marker=path.join(sandbox,'must-not-be-created');
-  const injected='$(touch '+marker+')';
-  const result=runPrivateBashFixture(
-    'set -Eeuo pipefail\nprintf "%s\n" "$1"',
-    [injected],{encoding:'utf8',timeout:5000},sandbox);
-  assert.equal(result.status,0,result.stderr);
-  assert.equal(result.stdout.trim(),injected);
-  assert.equal(fs.existsSync(marker),false,'argv must never be interpreted as Bash source');
-  assert.equal(fs.readdirSync(sandbox).length,0,'private script and stage must be removed');
-});
-
 test('hardware selftest URL admits only canonical numeric loopback MCP endpoints',()=>{
   for (const url of ['http://127.0.0.1:47831/mcp','http://[::1]:47831/mcp','http://127.0.0.1:65535/mcp'])
     assert.equal(validateHardwareSelftestEndpoint(url),url);
@@ -154,7 +120,7 @@ test('R230 real updater helper execution leaves arbitrary legacy projection sent
        linuxFn,
        'ensure_project_provider'
      ].join('\n');
-     result=runPrivateBashFixture(command,[sandbox,promote?'1':'0'],{encoding:'utf8',timeout:15000},sandbox);
+     result=spawnSync('bash',['-s','--',sandbox,promote?'1':'0'],{input:command,encoding:'utf8',timeout:15000});
    }else{
      return t.skip('R230 native execution is required only on Windows and Linux');
    }
@@ -164,59 +130,6 @@ test('R230 real updater helper execution leaves arbitrary legacy projection sent
    assert.ok(result.stdout.includes(promote?'PROJECT_PROVIDER_CLEANUP_SKIPPED reason=no-promote':'LEGACY_CODEX_PROVIDER_CLEANUP_PENDING reason=OWNER_ACCEPTANCE_REQUIRED'),result.stdout);
    if(!promote)assert.ok(result.stdout.includes('PROJECT_PROVIDER_DISABLED policy=NO_CODEX_VIA_COMMANDER'));
  }
-});
-
-test('R-fleet unattended Stable check preserves newer persisted active route when MCP is unavailable',t=>{
- const win=read('auto-update-windows.ps1');
- const marker=win.indexOf('  # R-fleet: An accepted newer route');
- const end=win.indexOf('  $currentStatus=$null',marker);
- assert.ok(marker>win.indexOf('$script:QualificationCommit=$stage.Commit'),'guard follows stage identity');
- assert.ok(end>marker && end<win.indexOf("Run-Gate $stage.Dir 'check'"),'guard must precede tests or promotion');
- const snippet=win.slice(marker,end);
- for(const key of ["if(-not $Force)", "Get-RoutePath 'default'","Read-Json $persistedRoutePath",
-   "Test-VersionGreater $persistedVersion $stage.Version","$report.authoritySource='PERSISTED_ROUTE'",
-   "AUTO_UPDATE_NEWER_PERSISTED_ROUTE","exit 0"])assert.ok(snippet.includes(key),'missing '+key);
- if(process.platform!=='win32')return;
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-route-no-downgrade-'));
- t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
- const fixture=path.join(dir,'default.json');
- const run=(force,contents)=>{
-   if(contents===null){fs.rmSync(fixture,{force:true});}
-   else fs.writeFileSync(fixture,contents,'utf8');
-   const program=[
-     "$ErrorActionPreference='Stop'",
-     '$Force='+String(force?'$true':'$false'),
-     "$stage=[pscustomobject]@{Version='0.10.20'}",
-     "$report=[ordered]@{}",
-     "$ResultFile='unused-isolated-contract'",
-     'function Get-RoutePath([string]$Profile){return $env:RC_ROUTE_FIXTURE}',
-     'function Read-Json([string]$Path){return Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -ErrorAction Stop}',
-     'function Test-VersionGreater([string]$Left,[string]$Right){return ([version]$Left -gt [version]$Right)}',
-     'function Atomic-Json([string]$Path,[object]$Value){Write-Output ("RECEIPT_STATUS="+$Value.status)}',
-     'function Log([string]$Message){Write-Output $Message}',
-     snippet,
-     "Write-Output 'CROSSED_GUARD'"
-   ].join('\n');
-   return spawnSync('pwsh.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',program],{
-     encoding:'utf8',timeout:15000,
-     env:{...process.env,RC_ROUTE_FIXTURE:fixture}
-   });
- };
- const newer=JSON.stringify({active:{version:'0.10.24',commit:'accepted-preview'}});
- const blocked=run(false,newer);
- assert.equal(blocked.status,0,blocked.stderr);
- assert.match(blocked.stdout,/AUTO_UPDATE_NEWER_PERSISTED_ROUTE/);
- assert.match(blocked.stdout,/RECEIPT_STATUS=NEWER_CURRENT/);
- assert.doesNotMatch(blocked.stdout,/CROSSED_GUARD/);
- const explicit=run(true,newer);
- assert.equal(explicit.status,0,explicit.stderr);
- assert.match(explicit.stdout,/CROSSED_GUARD/,'explicit Force is still available');
- const fresh=run(false,null);
- assert.equal(fresh.status,0,fresh.stderr);
- assert.match(fresh.stdout,/CROSSED_GUARD/,'first install without route is unaffected');
- const invalid=run(false,'{"active": ');
- assert.notEqual(invalid.status,0,'unparseable persisted authority fails closed');
- assert.doesNotMatch(invalid.stdout,/CROSSED_GUARD/);
 });
 
 test('auto updater is candidate-first, hardware-gated and commit-point aware',()=>{
@@ -1085,7 +998,7 @@ test('R234 Linux work-plugin updater preserves arbitrary owner data and retains 
     func,
     'sync_work_plugin_projection "$3" "$4" "$5"'
   ].join('\n');
-  const invoke=()=>runPrivateBashFixture(bash,[backup,data,project,version,commit],{encoding:'utf8',timeout:15000},sandbox);
+  const invoke=()=>spawnSync('bash',['-s','--',backup,data,project,version,commit],{input:bash,encoding:'utf8',timeout:15000});
   const first=invoke();
   assert.equal(first.error,undefined,first.error?.message);
   assert.equal(first.status,0,first.stderr+' '+first.stdout);
@@ -1139,7 +1052,7 @@ test('R254 Linux plugin post-verify failure preserves owner data and quarantines
  func,
  'sync_work_plugin_projection "$3" "$4" "$5"'
  ].join('\n');
- const invoke=()=>runPrivateBashFixture(script,[backup,data,project,version,commit],{encoding:'utf8',timeout:15000},box);
+ const invoke=()=>spawnSync('bash',['-s','--',backup,data,project,version,commit],{input:script,encoding:'utf8',timeout:15000});
  const result=invoke();
  assert.equal(result.error,undefined,result.error?.message);
  assert.notEqual(result.status,0,'fault-injected post-verify must fail closed');
@@ -1160,20 +1073,117 @@ test('R254 Linux plugin post-verify failure preserves owner data and quarantines
  assert.equal(fs.readdirSync(parent).filter(n=>n.startsWith('.chatgpt-remote-commander.failed-')).length,1);
 });
 
-test('R157 staged release lookup uses the pinned source version, not a fixed old tag',()=>{
- const workflow=read('.github/workflows/windows-updater-e2e-r157.yml');
- const version=JSON.parse(read('package.json')).version;
- assert.match(version,/^\d+\.\d+\.\d+$/);
- for(const requirement of [
-  "Join-Path $env:GITHUB_WORKSPACE 'package.json'",
-  "R157_SOURCE_PACKAGE_MISSING",
-  "R157_SOURCE_VERSION_INVALID",
-  "('releases\\v'+$sourceVersion+'-'+$sha.Substring(0,12))",
-  "(git -C $stage rev-parse HEAD).Trim() -ne $sha",
-  "R157_EXACT_STAGE_MISSING",
-  "R157_UNEXPECTED_ROUTE_PROMOTION",
-  "R157_JOB_NOT_ACCEPTED_"
- ]) assert.ok(workflow.includes(requirement),'missing exact NoPromote safeguard: '+requirement);
- assert.equal(workflow.includes("('releases\\v0.10.24-'+$sha.Substring(0,12))"),false);
- assert.equal('releases\\v'+version+'-'+'f'.repeat(12),'releases\\v0.10.25-'+'f'.repeat(12));
+async function runLocalProbe(tool,args){
+ return new Promise((resolve,reject)=>{
+  const child=spawn(process.execPath,[path.join(root,'tools',tool),...args],{stdio:['ignore','pipe','pipe'],windowsHide:true,timeout:10000});
+  let stdout='',stderr='';
+  child.stdout.on('data',b=>stdout+=b);
+  child.stderr.on('data',b=>stderr+=b);
+  child.on('error',reject);
+  child.on('close',code=>resolve({code,stdout,stderr}));
+ });
+}
+async function withLocalProbeServer(t,handler){
+ const http=await import('node:http');
+ const server=http.createServer(handler);
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+ t.after(()=>new Promise(resolve=>server.close(resolve)));
+ return 'http://127.0.0.1:'+server.address().port;
+}
+test('local Router Status denies caller-selected endpoints without a network request',async()=>{
+  const rejected=await runLocalProbe('router-status.mjs',[
+    '--url','http://127.0.0.1:47832/router/status','--port','47832'
+  ]);
+  assert.notEqual(rejected.code,0);
+  assert.match(rejected.stderr,/ROUTER_STATUS_URL_DENIED/);
+});
+test('local hardware selftest CLI admits only its fixed MCP endpoint',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-selftest-endpoint-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const config=path.join(dir,'config.json');
+ fs.writeFileSync(config,'{}');
+ let count=0;
+ const origin=await withLocalProbeServer(t,(req,res)=>{
+  count++;
+  res.setHeader('content-type','application/json');
+  res.end(JSON.stringify({jsonrpc:'2.0',result:{structuredContent:{instance:{profile:'default'},version:'fixture',deviceName:'fixture'}}}));
+ });
+ const good=await runLocalProbe('hardware-selftest.mjs',['--url',origin+'/mcp','--config',config]);
+ assert.equal(good.code,0,good.stderr);
+ assert.match(good.stdout,/HARDWARE_SELFTEST_PASS/);
+ assert.equal(count,1);
+ for(const route of ['/other/mcp','/mcp?probe=1','/mcp#fragment']){
+  const bad=await runLocalProbe('hardware-selftest.mjs',['--url',origin+route,'--config',config]);
+  assert.notEqual(bad.code,0,'unexpected endpoint accepted: '+route);
+  assert.match(bad.stderr,/SELFTEST_LOOPBACK_ONLY/);
+ }
+ assert.equal(count,1,'denied endpoints must not issue a request');
+});
+
+test('hardware selftest keeps all RPCs on the fixed local route and refuses redirects',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-selftest-transport-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const config=path.join(dir,'config.json');
+ fs.writeFileSync(config,JSON.stringify({durableWorkflows:{enabled:true}}));
+ const seen=[];
+ let redirected=0,redirect=false;
+ const destination=await withLocalProbeServer(t,(req,res)=>{redirected++;res.end('{}');});
+ const origin=await withLocalProbeServer(t,async(req,res)=>{
+  let body='';
+  for await(const chunk of req)body+=chunk;
+  const rpc=JSON.parse(body);
+  seen.push([req.method,req.url,rpc.params.name]);
+  if(redirect){res.writeHead(302,{location:destination+'/mcp'});res.end();return;}
+  const data=rpc.params.name==='system_status'
+   ?{instance:{profile:'default'},version:'fixture',deviceName:'fixture'}
+   :{ok:true,databaseIntegrity:'ok',databaseSchemaVersion:1};
+  res.setHeader('content-type','application/json');
+  res.end(JSON.stringify({jsonrpc:'2.0',id:rpc.id,result:{structuredContent:data}}));
+ });
+ const args=['--url',origin+'/mcp','--config',config];
+ const good=await runLocalProbe('hardware-selftest.mjs',args);
+ assert.equal(good.code,0,good.stderr);
+ assert.deepEqual(seen,[['POST','/mcp','system_status'],['POST','/mcp','workflow_health']]);
+ redirect=true;
+ const bad=await runLocalProbe('hardware-selftest.mjs',args);
+ assert.notEqual(bad.code,0);
+ assert.equal(redirected,0,'redirect must not contact destination');
+});
+
+test('hardware selftest bounds chunked response before EOF and rejects oversized declared response', async t => {
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-selftest-bounded-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const config=path.join(dir,'config.json');
+ fs.writeFileSync(config,'{}');
+ let declared=false;
+ const origin=await withLocalProbeServer(t,(req,res)=>{
+  res.setHeader('content-type','application/json');
+  if(declared) res.setHeader('content-length',2*1024*1024+1);
+  res.write(Buffer.alloc(2*1024*1024+1,0x20));
+  // No EOF: the client must cancel, rather than waiting for the timeout.
+ });
+ const args=['--url',origin+'/mcp','--config',config,'--timeout-ms','1500'];
+ for(const mode of [false,true]){
+  declared=mode;
+  const result=await runLocalProbe('hardware-selftest.mjs',args);
+  assert.notEqual(result.code,0);
+  assert.match(result.stderr,/SELFTEST_RESPONSE_TOO_LARGE/);
+ }
+});
+
+test('hardware selftest preserves UTF-8 across streamed chunk boundaries',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-selftest-utf8-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const config=path.join(dir,'config.json');
+ fs.writeFileSync(config,'{}');
+ const origin=await withLocalProbeServer(t,(req,res)=>{
+  const bytes=Buffer.from(JSON.stringify({jsonrpc:'2.0',result:{structuredContent:{instance:{profile:'default'},version:'fixture',deviceName:'سالم'}}}));
+  const i=bytes.indexOf(Buffer.from('س'))+1;
+  res.setHeader('content-type','application/json');
+  res.write(bytes.subarray(0,i));
+  setImmediate(()=>res.end(bytes.subarray(i)));
+ });
+ const result=await runLocalProbe('hardware-selftest.mjs',['--url',origin+'/mcp','--config',config,'--expected-device','سالم']);
+ assert.equal(result.code,0,result.stderr);
+ assert.match(result.stdout,/HARDWARE_SELFTEST_PASS/);
 });

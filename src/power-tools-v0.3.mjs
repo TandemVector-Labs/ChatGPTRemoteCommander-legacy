@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { boundedCommandTimeout } from './command-timeout.mjs';
 import { synchronousCommandInput } from './retry-guard.mjs';
 import { assertNoCodexCommand, assertNoCodexShellDelegation, codexLaunchAuthorized, commanderChildEnv } from './no-codex-policy.mjs';
 import path from 'node:path';
@@ -13,6 +14,7 @@ import { withPathLocks } from './locks.mjs';
 import { guardFileWrite } from './file-write-guard.mjs';
 import { IS_WINDOWS, defaultBackupRoot, expandPathValue, shellName, shellSpec, spawnShell, terminateProcessTree } from './platform.mjs';
 import { assertEnumerationScope, boundedSearchVisitLimit } from './filesystem-enumeration-guard.mjs';
+import { assertSafeSoftwareInventoryCommand } from './software-inventory-guard.mjs';
 import { refreshCodexPluginCache } from './codex-maintenance.mjs';
 
 const terminals = new Map();
@@ -236,6 +238,7 @@ function checkShell(ctx, command) {
   if (cfg.allowShell !== true) throw new Error('shell execution is disabled');
   if (typeof command !== 'string' || command.trim().length === 0) throw new Error('command is required');
   assertNoDirectLinuxGuiMutation(command);
+  assertSafeSoftwareInventoryCommand(command);
   for (const raw of cfg.blockedShellPatterns || []) {
     const pattern = new RegExp(raw, 'i');
     if (pattern.test(command)) throw new Error(`command blocked by policy: ${raw}`);
@@ -570,7 +573,7 @@ export async function prepareShellCommand(ctx, input) {
   const info = await stat(cwd);
   if (!info.isDirectory()) throw new Error('cwd is not a directory');
   const cfg = power(ctx);
-  const timeoutMs = Math.max(1000, Math.min(Number(input.timeoutMs ?? cfg.maxCommandMs ?? 300000), Number(cfg.maxCommandMs ?? 300000)));
+  const timeoutMs = boundedCommandTimeout(input.timeoutMs, cfg.maxCommandMs);
   const outputLimit = Math.max(4096, Math.min(Number(cfg.maxOutputBytes ?? 1048576), 8388608));
   const spec = shellSpec(command);
   return { file: spec.file, args: spec.args, cwd, timeoutMs, outputLimit, allowCodex };

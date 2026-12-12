@@ -130,6 +130,20 @@ exit 0
 `);
     fs.chmodSync(path.join(fakeBin,'gdbus'),0o755);
     fs.chmodSync(path.join(fakeBin,'gnome-extensions'),0o755);
+    // Private GNOME schema for headless CI; never touches the active desktop.
+    const schemaDir=path.join(tmp,'schemas');
+    fs.mkdirSync(schemaDir);
+    fs.writeFileSync(path.join(schemaDir,'org.gnome.shell.gschema.xml'),[
+      '<schemalist>',
+      '  <schema id="org.gnome.shell" path="/org/gnome/shell/">',
+      '    <key name="enabled-extensions" type="as"><default>[]</default></key>',
+      '    <key name="disabled-extensions" type="as"><default>[]</default></key>',
+      '  </schema>',
+      '</schemalist>'
+    ].join('\n'));
+    const compileSchema=spawnSync('glib-compile-schemas',['--strict',schemaDir],{encoding:'utf8'});
+    assert.equal(compileSchema.status,0,compileSchema.stderr);
+    assert.ok(fs.existsSync(path.join(schemaDir,'gschemas.compiled')));
     const env={
       ...process.env,
       PATH:`${fakeBin}:${process.env.PATH}`,
@@ -138,6 +152,7 @@ exit 0
       XDG_DATA_HOME:fakeData,
       XDG_CONFIG_HOME:path.join(tmp,'config'),
       GSETTINGS_BACKEND:'memory',
+      GSETTINGS_SCHEMA_DIR:schemaDir,
       GNOME_TEST_STATE:state,
       GNOME_TEST_CALLS:calls
     };
