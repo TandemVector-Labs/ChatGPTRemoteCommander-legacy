@@ -30,7 +30,9 @@ $Repo='https://github.com/GOD13emad/ChatGPTRemoteCommander.git'
 # boundaries. Normal owner updates retain the original personal Core origin.
 $ciSource=[Environment]::GetEnvironmentVariable('REMOTE_COMMANDER_REPO_URL','Process')
 $approved='https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git'
-$ciRole=($env:GITHUB_REPOSITORY -ceq 'TandemVector-Labs/ChatGPTRemoteCommander-legacy' -and
+$ciRole=($env:GITHUB_ACTIONS -ceq 'true' -and
+         $env:CI -ceq 'true' -and
+         $env:GITHUB_REPOSITORY -ceq 'TandemVector-Labs/ChatGPTRemoteCommander-legacy' -and
          $env:GITHUB_EVENT_NAME -in @('pull_request','workflow_dispatch'))
 $ciSourceSha=($SourceRef -ceq $ExpectedCommit -and
               $ExpectedCommit -cmatch '^[0-9a-f]{40}$')

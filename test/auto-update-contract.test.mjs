@@ -1250,7 +1250,10 @@ test('R173 isolated promotion pin is explicit and retains default owner source',
  assert.match(script,/\$ciSource -ceq \$approved/);
  assert.match(qa,/\$env:RC_R173_CANDIDATE_SHA=\$ExpectedCommit/);
  assert.match(qa,/'-Force','-EphemeralRollbackQa'/);
- assert.match(qa,/--branch v0\.10\.20 https:\/\/github\.com\/TandemVector-Labs\/ChatGPTRemoteCommander-legacy\.git/);
+ assert.match(qa,/fetch --depth 1 --no-tags origin \$Baseline/);
+ assert.match(qa,/checkout --detach \$Baseline/);
+ assert.match(qa,/R173_CI_SOURCE_REPO_DENIED/);
+ assert.doesNotMatch(qa,/--branch v0\.10\.20/);
  assert.ok(script.includes("$Repo='https://github.com/GOD13emad/ChatGPTRemoteCommander.git'"));
 });
 
