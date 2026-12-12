@@ -124,8 +124,19 @@ if((Test-Path -LiteralPath $Root) -or (Test-Path -LiteralPath (Join-Path $OldLoc
 Assert-Head $Source $ExpectedCommit
 if((Get-Content (Join-Path $Source 'package.json') -Raw|ConvertFrom-Json).version -ne '0.10.23'){throw 'R173_CANDIDATE_VERSION'}
 New-Item -ItemType Directory -Path (Join-Path $Root 'STATE'),(Join-Path $Root 'ROAMING') -ErrorAction Stop|Out-Null
-& git.exe -c core.autocrlf=false clone --depth 1 --branch v0.10.20 https://github.com/GOD13emad/ChatGPTRemoteCommander.git $Install | Out-Host
-if($LASTEXITCODE -ne 0){throw 'R173_CLONE_FAIL'}
+# Historical tag v0.10.20 is no longer advertised on personal Core; fetch
+# the independently verified immutable 0.10.20 SHA. Never recreate a release
+# tag or silently choose a different candidate/rollback baseline.
+& git.exe -c core.autocrlf=false init --quiet $Install
+if($LASTEXITCODE -ne 0){throw 'R173_BASELINE_INIT_FAIL'}
+& git.exe -C $Install remote add origin https://github.com/GOD13emad/ChatGPTRemoteCommander.git
+if($LASTEXITCODE -ne 0){throw 'R173_BASELINE_REMOTE_FAIL'}
+& git.exe -C $Install fetch --quiet --depth 1 --no-tags origin $Baseline
+if($LASTEXITCODE -ne 0){throw 'R173_BASELINE_FETCH_FAIL'}
+$fetched=(& git.exe -C $Install rev-parse FETCH_HEAD).Trim()
+if($LASTEXITCODE -ne 0 -or $fetched -cne $Baseline){throw 'R173_BASELINE_FETCH_SHA_MISMATCH'}
+& git.exe -C $Install -c core.autocrlf=false checkout --quiet --detach FETCH_HEAD
+if($LASTEXITCODE -ne 0){throw 'R173_BASELINE_CHECKOUT_FAIL'}
 Assert-Head $Install $Baseline
 $changed=@(git -C $Install status --porcelain --untracked-files=no)
 if($changed.Count -gt 0){
