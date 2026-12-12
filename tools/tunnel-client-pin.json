@@ -3,5 +3,15 @@
   "version": "0.0.15",
   "releaseTag": "v0.0.15",
   "upstreamCommit": "a390c168ff1b2d14e73a95991c186c6aba3ff5a0",
-  "sha256sumsSha256": "8a32bbcd724468f1874f12d5b0dedb6e6b07dfe5aa323cf5b4c070a5a81b0b4e"
+  "sha256sumsSha256": "8a32bbcd724468f1874f12d5b0dedb6e6b07dfe5aa323cf5b4c070a5a81b0b4e",
+  "linuxAssets": {
+    "amd64": {
+      "assetSha256": "8c836dc5d68d68b663d9a5c5b28ff9fa780d9f7a3fffb1c306880b8f32fab5f1",
+      "binarySha256": "286769f6b1b1837e89896b4684a3ec59c919f860fa2bc159442e3839b6468711"
+    },
+    "arm64": {
+      "assetSha256": "c51bfd883fc22e3445494a03c0179875176564bde470661b308fd83af5d01abb",
+      "binarySha256": "7764a78fc39ee04d1fc2ae74436df019d85de2a9d93de7c82030e14ef5ae93a0"
+    }
+  }
 }

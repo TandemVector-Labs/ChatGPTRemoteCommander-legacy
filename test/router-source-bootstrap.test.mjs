@@ -9,7 +9,7 @@ import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { ensureRouterSource, assertRouterStatusUrl } from '../tools/router-source-bootstrap.mjs';
+import { ensureRouterSource, assertRouterStatusUrl, boundedRouterStatus } from '../tools/router-source-bootstrap.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -60,6 +60,46 @@ test('failed candidate router rolls back to exact old source and route',async()=
   }finally{await killRuntime(f.runtimeFile);await fsp.rm(f.root,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
 });
 
+test('router source bounded status refuses invalid and oversized declared lengths before reading', async () => {
+  for (const [length, error] of [
+    ['invalid', /ROUTER_STATUS_LENGTH_INVALID/],
+    [String(2 * 1024 * 1024 + 1), /ROUTER_STATUS_TOO_LARGE/]
+  ]) {
+    let canceled = false;
+    const response = {
+      headers: new Headers({ 'content-length': length }),
+      body: { cancel: async () => { canceled = true; } }
+    };
+    await assert.rejects(() => boundedRouterStatus(response), error);
+    assert.equal(canceled, true);
+  }
+});
+
+test('router source bounded status cancels oversized chunk stream before EOF', async () => {
+  let canceled = false;
+  const response = new Response(new ReadableStream({
+    pull(controller) { controller.enqueue(new Uint8Array(128 * 1024).fill(97)); },
+    cancel() { canceled = true; }
+  }), { status: 200 });
+  await assert.rejects(() => boundedRouterStatus(response), /ROUTER_STATUS_TOO_LARGE/);
+  assert.equal(canceled, true);
+});
+
+test('router source bounded status preserves split UTF-8 characters', async () => {
+  const payload = JSON.stringify({ ok: true, router: true, message: 'سالم' });
+  const bytes = new TextEncoder().encode(payload);
+  const split = bytes.indexOf(0xd8) + 1;
+  assert.ok(split > 1);
+  const response = new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes.slice(0, split));
+      controller.enqueue(bytes.slice(split));
+      controller.close();
+    }
+  }), { status: 200 });
+  const parsed = await boundedRouterStatus(response);
+  assert.equal(parsed.message, 'سالم');
+});
 test('router source URL must target the exact owned local status port without credentials or redirects', () => {
   const port = 47831;
   assert.equal(assertRouterStatusUrl('http://127.0.0.1:47831/router/status', port), 'http://127.0.0.1:47831/router/status');
@@ -167,5 +207,42 @@ test('matching Router status alone cannot override an inconsistent runtime sourc
   } finally {
     await killRuntime(f.runtimeFile);
     await fsp.rm(f.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  }
+});
+
+test('foreign loopback responder cannot spoof a no-op for an unowned Router identity', async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'rc-router-identity-mock-'));
+  const candidateSource = path.join(root, 'candidate-source.mjs');
+  const stateFile = path.join(root, 'NONEXISTENT-state.json');
+  const runtimeFile = path.join(root, 'fake-runtime.json');
+  const logFile = path.join(root, 'unused.log');
+  await fsp.writeFile(candidateSource, '// harmless candidate for isolated identity negative test\n');
+  let hits = 0;
+  const listener = http.createServer((_req, res) => {
+    hits += 1;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, router: true, sourceSha256: sha(candidateSource) }));
+  });
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  try {
+    const port = listener.address().port;
+    const url = 'http://127.0.0.1:' + port + '/router/status';
+    const runtime = { port, pid: 999999999, stateFile: path.join(root, 'foreign-state.json'), sourceSha256: sha(candidateSource) };
+    const check = () => ensureRouterSource({url, stateFile, runtimeFile, candidateSource, logFile});
+    await fsp.writeFile(runtimeFile, JSON.stringify(runtime));
+    await assert.rejects(check, /ROUTER_RUNTIME_IDENTITY_MISMATCH/);
+    assert.equal(hits, 0, 'state-file mismatch must fail before any HTTP');
+    runtime.stateFile = stateFile;
+    await fsp.writeFile(runtimeFile, JSON.stringify(runtime));
+    await assert.rejects(check, /ROUTER_PROCESS_MISSING/);
+    assert.equal(hits, 0, 'nonexistent PID must fail before any HTTP');
+    runtime.pid = process.pid;
+    await fsp.writeFile(runtimeFile, JSON.stringify(runtime));
+    await assert.rejects(check, /ROUTER_PROCESS_IDENTITY_MISMATCH/);
+    assert.equal(hits, 0, 'unrelated live process must fail before any HTTP');
+  } finally {
+    await new Promise(resolve => listener.close(resolve));
+    await fsp.rm(root, {recursive: true, force: true});
   }
 });

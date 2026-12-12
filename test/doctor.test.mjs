@@ -53,6 +53,32 @@ test('doctor rejects unsafe endpoint before making any HTTP request', async () =
   }
 });
 
+test('doctor refuses oversized streamed health response without declared length', async () => {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      for (let i = 0; i < 33; i += 1) res.write(Buffer.alloc(65536, 88));
+      res.end();
+    } else {
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [] } }));
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const endpoint = `http://127.0.0.1:${server.address().port}/mcp`;
+    const report = await runDoctor({ endpoint, timeoutMs: 2500 });
+    const health = report.checks.find(item => item.name === 'health');
+    assert.equal(health.ok, false);
+    assert.match(health.detail, /response too large/);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+test('runDoctor rejects malformed programmatic timeout before networking', async () => {
+  for (const timeoutMs of [0, -1, 499, 30001, NaN, Infinity, '5000']) {
+    await assert.rejects(() => runDoctor({ timeoutMs }), /between 500 and 30000/);
+  }
+});
 test('parseArgs enforces timeout bounds and known arguments', () => {
   assert.throws(() => parseArgs(['--timeout-ms', '20']), /between 500 and 30000/);
   assert.throws(() => parseArgs(['--wat']), /unknown argument/);

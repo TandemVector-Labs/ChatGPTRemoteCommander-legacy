@@ -25,10 +25,46 @@ export function assertRouterStatusUrl(url, expectedPort) {
   return parsed.href;
 }
 
+const MAX_ROUTER_STATUS_BYTES = 2 * 1024 * 1024;
+export async function boundedRouterStatus(response) {
+  const length = response.headers.get('content-length');
+  if (length !== null) {
+    const bytes = Number(length);
+    if (!/^\d+$/.test(length) || !Number.isSafeInteger(bytes)) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error('ROUTER_STATUS_LENGTH_INVALID');
+    }
+    if (bytes > MAX_ROUTER_STATUS_BYTES) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error('ROUTER_STATUS_TOO_LARGE');
+    }
+  }
+  if (!response.body) throw new Error('ROUTER_STATUS_EMPTY');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let text = '', count = 0, complete = false;
+  try {
+    while (true) {
+      const part = await reader.read();
+      if (part.done) { complete = true; break; }
+      count += part.value.byteLength;
+      if (count > MAX_ROUTER_STATUS_BYTES) throw new Error('ROUTER_STATUS_TOO_LARGE');
+      text += decoder.decode(part.value, { stream: true });
+    }
+    text += decoder.decode();
+    return JSON.parse(text);
+  } finally {
+    if (!complete) await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
 async function routerStatus(url) {
   const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(2000) });
-  if (!response.ok) throw new Error('ROUTER_STATUS_HTTP_' + response.status);
-  const body = await response.json();
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('ROUTER_STATUS_HTTP_' + response.status);
+  }
+  const body = await boundedRouterStatus(response);
   if (body?.ok !== true || body?.router !== true) throw new Error('ROUTER_STATUS_INVALID');
   return body;
 }

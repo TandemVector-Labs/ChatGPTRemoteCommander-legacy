@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import {verifySyncthingDaemon,configuredLoopbackRest,pinnedSyncthingJson} from './doctor-rest-identity.mjs';
+import {verifySyncthingDaemon,configuredLoopbackRest} from './doctor-rest-identity.mjs';
 // Four-host pilot only: the PC launcher has a fixed --gui-address override.
 // This is an exact per-node destination, NOT a candidate port scan.
 const GUI_OVERRIDES={PC:'127.0.0.1:18384'};
@@ -19,82 +19,55 @@ const root=process.env.COMMANDER_TRANSFER_HOME || (process.platform==='win32'
 const output={schema:'ctmesh-doctor-v1',ok:false,alias:null,version:null,apiStatus:'unavailable',
  activePairCount:0,legacyBroadcastPaused:false,staleMisconfiguredActive:0,connectedPeers:0,transports:{},errors:[]};
 function err(e){output.errors.push(String(e?.message||e).slice(0,200).replace(/<apikey>.*?<\/apikey>/ig,'[REDACTED]'));}
-// On POSIX only, demand a private state root and private credential-bearing
-// files owned by the executing user. Windows requires separate ACL admission;
-// POSIX mode/uid fields do NOT authenticate NTFS ownership.
-function privateOwnerAndMode(st){
- if(process.platform==='win32'||typeof process.getuid!=='function')return true;
- return st.uid===process.getuid()&&(st.mode&0o077)===0;
-}
-function assertPrivateDoctorRoots(){
- for(const dir of [root,path.join(root,'state')]){
-  const st=fs.lstatSync(dir);
-  if(!st.isDirectory()||st.isSymbolicLink()||!privateOwnerAndMode(st))
-   throw Error('Untrusted doctor state file');
- }
-}
-// Read node identity/config via a bounded verified descriptor. Parent links,
-// final symlinks, devices, FIFOs and replacement attempts must fail closed,
-// before a configured Syncthing API key is used.
-function readVerifiedStateFile(rel,maxBytes){
- const filename=path.join(root,...rel),dir=path.dirname(filename),anchor=path.parse(dir).root;
- let cursor=anchor;
- for(const part of path.relative(anchor,dir).split(path.sep)){
-  if(!part||part==='.')continue;
-  cursor=path.join(cursor,part);
-  const st=fs.lstatSync(cursor);
-  if(st.isSymbolicLink()||!st.isDirectory())throw Error('Untrusted doctor state file');
- }
- const named=fs.lstatSync(filename);
- if(!named.isFile()||named.isSymbolicLink()||named.nlink!==1||!privateOwnerAndMode(named)||
-    named.size<1||named.size>maxBytes)throw Error('Untrusted doctor state file');
- const flags=fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0)|(fs.constants.O_NONBLOCK??0);
- const fd=fs.openSync(filename,flags);
- try{
-  const st=fs.fstatSync(fd);
-  if(!st.isFile()||st.nlink!==1||st.size!==named.size||
-     st.dev!==named.dev||st.ino!==named.ino)
-   throw Error('Untrusted doctor state file');
-  const bytes=Buffer.alloc(st.size);
-  let at=0;
-  while(at<bytes.length){
-   const got=fs.readSync(fd,bytes,at,bytes.length-at,at);
-   if(got<=0)throw Error('Untrusted doctor state file');
-   at+=got;
-  }
-  const after=fs.fstatSync(fd),namedAfter=fs.lstatSync(filename);
-  if(after.dev!==st.dev||after.ino!==st.ino||after.size!==st.size||
-     after.mtimeMs!==st.mtimeMs||after.ctimeMs!==st.ctimeMs||
-     namedAfter.dev!==st.dev||namedAfter.ino!==st.ino||
-     namedAfter.size!==st.size||namedAfter.isSymbolicLink())
-   throw Error('Untrusted doctor state file');
-  return bytes.toString('utf8');
- }finally{fs.closeSync(fd);}
-}
 try {
- // Reject network shares and device paths before any potentially blocking I/O.
- if(!path.isAbsolute(root)||
-    (process.platform==='win32'&&!/^[A-Za-z]:[\\/]/.test(root)))
-   throw Error('Untrusted operator state root namespace');
- assertPrivateDoctorRoots();
- const node=JSON.parse(readVerifiedStateFile(['node.json'],16384));
+ const node=JSON.parse(fs.readFileSync(path.join(root,'node.json'),'utf8'));
  output.alias=node.alias;
  if(!Object.hasOwn(IDS,node.alias)||node.deviceID!==IDS[node.alias])throw new Error('Node identity mismatch');
- const xml=readVerifiedStateFile(['state','config.xml'],2097152);
+ const xml=fs.readFileSync(path.join(root,'state','config.xml'),'utf8');
  const {base,apiKey:key}=configuredLoopbackRest(xml,GUI_OVERRIDES[node.alias]);
- const fetchLocal=(base,url,authenticated=true)=>
-   pinnedSyncthingJson(root,base,key,url,authenticated);
- const health=await fetchLocal(base,'/rest/noauth/health',false);
+ // Convert the strictly validated Syncthing GUI address into a pinned TCP
+ // destination. Never allow XML to control the HTTP host or request path.
+ const configuredOrigin=new URL(base);
+ if(configuredOrigin.protocol!=='http:'||
+    (configuredOrigin.hostname!=='127.0.0.1'&&configuredOrigin.hostname!=='[::1]')||
+    configuredOrigin.username||configuredOrigin.password||
+    configuredOrigin.pathname!=='/'||configuredOrigin.search||configuredOrigin.hash)
+  throw new Error('Syncthing REST destination not canonical loopback');
+ const port=Number(configuredOrigin.port);
+ if(!Number.isInteger(port)||port<1||port>65535)
+  throw new Error('Syncthing REST port is invalid');
+ const loopbackHost=configuredOrigin.hostname==='127.0.0.1'?'127.0.0.1':'[::1]';
+ const trustedOrigin='http://'+loopbackHost+':'+port;
+ const routes=Object.freeze({
+  health:'/rest/noauth/health',
+  status:'/rest/system/status',
+  version:'/rest/system/version',
+  folders:'/rest/config/folders',
+  connections:'/rest/system/connections'
+ });
+ const fetchLocal=async(route,authenticated=true)=>{
+  if(!Object.hasOwn(routes,route))
+   throw new Error('Syncthing REST route not allowlisted');
+  const endpoint=new URL(routes[route],trustedOrigin);
+  if(endpoint.origin!==trustedOrigin||!endpoint.pathname.startsWith('/rest/')||
+     endpoint.search||endpoint.hash)
+   throw new Error('Syncthing REST route escaped pinned origin');
+  const h=authenticated?{'X-API-Key':key}:{};
+  const r=await fetch(endpoint,{headers:h,redirect:'error',signal:AbortSignal.timeout(2600)});
+  if(!r.ok)throw new Error('Local API HTTP '+r.status);
+  return await r.json();
+ };
+ const health=await fetchLocal('health',false);
  if(health.status!=='OK')throw new Error('Configured local Syncthing REST health unavailable');
  // Query the already-authenticated local daemon; never run a binary from a
  // potentially environment-selected installation directory.
- const status=await fetchLocal(base,'/rest/system/status');
- const version=await fetchLocal(base,'/rest/system/version');
+ const status=await fetchLocal('status');
+ const version=await fetchLocal('version');
  output.version=verifySyncthingDaemon(status,version,IDS[node.alias]);
  const id=status.myID; // identity is accepted only after strict equality verification
  output.apiStatus='OK';
- const folders=await fetchLocal(base,'/rest/config/folders');
- const connected=await fetchLocal(base,'/rest/system/connections');
+ const folders=await fetchLocal('folders');
+ const connected=await fetchLocal('connections');
  const expected=Object.entries(IDS).filter(([name])=>name!==node.alias).map(([name,id])=>({
   id:'ctmesh-v1-'+[node.alias,name].sort((a,b)=>a.toLowerCase().localeCompare(b.toLowerCase())).join('-').toLowerCase(),
   peerId:id, peerName:name
