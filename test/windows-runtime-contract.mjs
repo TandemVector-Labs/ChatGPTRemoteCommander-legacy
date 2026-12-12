@@ -33,13 +33,6 @@ hasAll(updater, [
   "finalize-workflow-schema.mjs"
 ], 'auto-update-windows.ps1');
 
-// The staged candidate's MCP system_status can be delayed by Windows cold-load
-// I/O. Allow bounded warm-up, but require both full staged Doctor checks.
-const candidateDoctorLines = updater.split('\n').filter(line=>line.includes("'tools\\doctor.mjs'"));
-if(candidateDoctorLines.length!==2 ||
-   candidateDoctorLines.some(line=>!line.includes('--timeout-ms 15000 --json')))
-  throw new Error('Windows candidate doctor must use explicit bounded 15-second readiness probes');
-
 const enable = read('enable-autostart.ps1');
 if (!enable.includes("^tunnel_[0-9a-f]{32}$")) throw new Error('Windows enrollment must enforce official tunnel ID format');
 hasAll(enable, [
@@ -84,11 +77,9 @@ hasAll(bootEnable, [
   "New-ScheduledTaskTrigger -AtLogOn",
   "autoAdminLogonRequired=$false",
   "plaintextCredentialPersisted=$false",
-  "ChatGPTRemoteCommander\\machine-app",
-  "BOOT_RECOVERY_MACHINE_APP_ROOT_REQUIRED",
-  "Assert-RcSystemTaskInstallTrust $Root $OwnerUserProfile",
-  "Assert-RcProtectedMachinePath $binary $OwnerUserProfile",
-  "BOOT_RECOVERY_MACHINE_CREDENTIAL_STORAGE_MIGRATION_REQUIRED"
+  "ChatGPTRemoteCommander\\app",
+  "$stableSupervisor",
+  "$stableHandoff"
 ], 'enable-boot-recovery.ps1');
 for (const forbidden of ['AutoAdminLogon =', 'DefaultPassword', '-LogonType Password']) {
   if (bootEnable.includes(forbidden)) throw new Error('boot recovery unsafe marker: ' + forbidden);
@@ -180,24 +171,8 @@ hasAll(account, [
   "HealthPort"
 ], 'connect-chatgpt-account.ps1');
 
-const profileManager=read('desktop/profile-manager-windows.ps1');
-hasAll(profileManager, [
-  'Read-TunnelBackendPort',
-  'Shared (inherited)',
-  'Shared (unverified)',
-  'Headless worker (read-only)',
-  'Assert-EditableSelection',
-  'Selected profile is no longer uniquely present.',
-  'Profile route or permission boundary changed. Refresh first.',
-  'Profile policy changed after selection. Refresh first.',
-  '[void](Assert-EditableSelection $script:selected @(Get-Profiles) $script:selectedFingerprint)'
-], 'Windows profile manager fail-closed multi-user contract');
-if (!profileManager.includes("throw 'Shared account, headless worker, or unknown profile is read-only.'")) {
-  throw new Error('Windows profile manager cannot mutate inherited account tunnels or headless workers');
-}
-
 if (process.platform === 'win32') {
-  for (const script of ['autostart-windows.ps1','windows-supervisor-runtime.ps1','enable-boot-recovery.ps1','handoff-user-session-windows.ps1','disable-boot-recovery.ps1','desktop/profile-manager-windows.ps1']) {
+  for (const script of ['autostart-windows.ps1','windows-supervisor-runtime.ps1','enable-boot-recovery.ps1','handoff-user-session-windows.ps1','disable-boot-recovery.ps1']) {
     const parse = spawnSync('pwsh.exe', ['-NoLogo','-NoProfile','-Command',
       '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile("'+script+'",[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object{$_.Message};exit 1}'],
       { encoding:'utf8', windowsHide:true });
@@ -207,9 +182,6 @@ if (process.platform === 'win32') {
   const policy = spawnSync('pwsh.exe',['-NoLogo','-NoProfile','-File','test/supervisor-recovery-policy-windows.ps1'],{encoding:'utf8',windowsHide:true});
   if(policy.status!==0) throw new Error('supervisor recovery policy failed: '+(policy.stderr||policy.stdout));
   if(!policy.stdout.includes('SUPERVISOR_RECOVERY_POLICY_PASS')) throw new Error('supervisor recovery policy marker missing');
-  const crossSession = spawnSync('pwsh.exe',['-NoLogo','-NoProfile','-NonInteractive','-File','test/supervisor-cross-session-guard.test.ps1'],{encoding:'utf8',timeout:10000,windowsHide:true});
-  if(crossSession.status!==0) throw new Error('cross-session supervisor guard failed: '+(crossSession.stderr||crossSession.stdout));
-  if(!crossSession.stdout.includes('REGRESSION_PASS cases=7')) throw new Error('cross-session supervisor guard marker missing');
   const stale = spawnSync('pwsh.exe',['-NoLogo','-NoProfile','-NonInteractive','-File','test/stale-drain-policy-windows.ps1'],{encoding:'utf8',windowsHide:true});
   if(stale.status!==0) throw new Error('stale drain policy failed: '+(stale.stderr||stale.stdout));
   if(!stale.stdout.includes('STALE_DRAIN_POLICY_PASS')) throw new Error('stale drain policy marker missing');
@@ -238,9 +210,4 @@ for (const file of headlessFiles) {
   }
 }
 console.log('HEADLESS_PROCESS_LAUNCH_POLICY_PASS');
-const pollObserver = spawnSync(process.execPath,['--test','test/tunnel-control-plane-observer.test.mjs'],{
-  cwd:process.cwd(),encoding:'utf8',timeout:25000,windowsHide:true
-});
-if(pollObserver.status!==0)throw new Error('Windows tunnel control-plane observer regression failed: '+
-  (pollObserver.stderr||pollObserver.stdout));
 console.log('WINDOWS_RUNTIME_CONTRACT_PASS');

@@ -49,6 +49,7 @@ export function normalizeExecutionProfile(profile = {}) {
 export function normalizeSchedulerPolicy(policy = {}) {
   const n = Number(policy.maxConcurrentProjects);
   const retries = Number(policy.retryBudget);
+  const interval = Number(policy.intervalMs);
   return {
     enabled: policy.enabled === true,
     resumeInterrupted: policy.enabled === true && policy.resumeInterrupted !== false,
@@ -57,7 +58,8 @@ export function normalizeSchedulerPolicy(policy = {}) {
     oneWriterPerRoot: policy.oneWriterPerRoot !== false,
     maxConcurrentProjects: Number.isSafeInteger(n) && n > 0 && n <= 32 ? n : 1,
     leaseMs: Number.isSafeInteger(Number(policy.leaseMs)) && Number(policy.leaseMs) >= 5000 ? Number(policy.leaseMs) : 30000,
-    intervalMs: Number.isSafeInteger(Number(policy.intervalMs)) && Number(policy.intervalMs) >= 1000 ? Number(policy.intervalMs) : 5000,
+    // Node coerces delays above 2^31-1 to 1 ms; preserve long intervals without overflow.
+    intervalMs: Number.isSafeInteger(interval) && interval >= 1000 ? Math.min(interval, 2147483647) : 5000,
     retryBudget: Number.isSafeInteger(retries) && retries >= 0 && retries <= 20 ? retries : 3
   };
 }

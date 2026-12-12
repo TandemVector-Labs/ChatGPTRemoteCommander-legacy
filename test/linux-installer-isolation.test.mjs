@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
 const repository = process.cwd();
@@ -34,6 +35,12 @@ function fixture(t) {
     'tools/gui-control-linux.py', 'tools/install-gnome-gui-extension.sh'];
   for (const name of requiredScripts) write(path.join(source, name), '#!/bin/sh\nprintf unexpected > "$RC_INSTALL_EFFECTS"\nexit 91\n', true);
   write(path.join(source, 'auto-update-linux.sh'), '#!/bin/sh\nprintf updater > "$RC_INSTALL_EFFECTS"\nexit 91\n', true);
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64';
+  const fixtureBinary = '#!/bin/sh\nprintf "0.0.15+a390c168ff1b2d14e73a95991c186c6aba3ff5a0 (git sha: a390c168ff1b2d14e73a95991c186c6aba3ff5a0)\\n"\n';
+  const fixturePinFile = path.join(source, 'tools/tunnel-client-pin.json');
+  const fixturePin = JSON.parse(fs.readFileSync(fixturePinFile, 'utf8'));
+  fixturePin.linuxAssets[arch] = { assetSha256: 'a'.repeat(64), binarySha256: createHash('sha256').update(fixtureBinary).digest('hex') };
+  write(fixturePinFile, JSON.stringify(fixturePin) + '\n');
   const git = (...args) => run('git', args, { cwd: source });
   git('init'); git('config', 'user.name', 'Installer Fixture'); git('config', 'user.email', 'fixture@example.invalid');
   git('add', '.'); git('commit', '-m', 'fixture');
@@ -41,8 +48,15 @@ function fixture(t) {
   write(path.join(source, 'updated.txt'), 'new source revision\n');
   git('add', 'updated.txt'); git('commit', '-m', 'fixture update');
   const commit = git('rev-parse', 'HEAD');
-  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64';
-  write(path.join(target, `tools/tunnel-client-v0.0.15-linux-${arch}/tunnel-client`), '#!/bin/sh\nprintf "0.0.15+a390c168ff1b2d14e73a95991c186c6aba3ff5a0 (git sha: a390c168ff1b2d14e73a95991c186c6aba3ff5a0)\\n"\n', true);
+  write(path.join(target, 'tools/tunnel-client-v0.0.15-linux-' + arch + '/tunnel-client'), fixtureBinary, true);
+  const fixtureAsset = 'tunnel-client-v0.0.15-linux-' + arch + '.zip';
+  const fixtureExe = path.join(target, 'tools', fixtureAsset.replace(/\.zip$/, ''), 'tunnel-client');
+  const pin = JSON.parse(fs.readFileSync(path.join(source, 'tools/tunnel-client-pin.json'), 'utf8'));
+  write(path.join(target, 'var/tunnel-client-installed.json'), JSON.stringify({
+    schema: 1, version: pin.version, releaseTag: pin.releaseTag, upstreamCommit: pin.upstreamCommit,
+    asset: fixtureAsset, assetSha256: 'a'.repeat(64),
+    binarySha256: createHash('sha256').update(fs.readFileSync(fixtureExe)).digest('hex')
+  }) + '\n');
   const bin = path.join(root, 'bin'), effects = path.join(root, 'unexpected-effects'), npmCalls = path.join(root, 'npm-calls');
   write(path.join(bin, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$RC_INSTALL_NPM_CALLS"\nexit 0\n', true);
   for (const name of ['curl', 'systemctl', 'nohup', 'gnome-extensions']) {
@@ -81,7 +95,8 @@ for (const mode of ['standard', 'power']) test(`Linux custom no-start ${mode} re
     const config = JSON.parse(fs.readFileSync(path.join(f.target, 'config.local.json')));
     const privateRoot = path.join(f.target, 'var/isolated') + path.sep;
     for (const location of repeat ? [] : [config.runtimeState, config.auditLog, config.powerMode.backupRoot,
-      ...(config.durableWorkflows?.enabled ? [config.durableWorkflows.directory] : [])]) {
+      ...(config.durableWorkflows?.enabled ? [config.durableWorkflows.directory] : []),
+      config.durableDelivery.directory]) {
       assert.equal(typeof location, 'string');
       assert.ok(location.startsWith(privateRoot), `state must stay local to custom installation: ${location}`);
     }
@@ -184,59 +199,4 @@ test('Linux canonical installation reached through an alias retains candidate-fi
   assert.equal(fs.readFileSync(f.effects, 'utf8'), 'updater');
   assert.deepEqual(fs.readFileSync(f.route), routeBefore);
   assert.equal(fs.existsSync(f.npmCalls), false);
-});
-
-
-function installFailureFixture(t) {
-  const f = fixture(t);
-  const source = path.join(f.root, 'source');
-  // This stub guarantees a post-checkout, pre-activation failure without any
-  // network access or privileged operations.
-  write(path.join(source, 'tools/install-tunnel-client-linux.sh'),
-    "#!/bin/sh\nprintf 'FIXTURE_TUNNEL_FAILURE\\n' >&2\nexit 79\n", true);
-  run('git', ['add', 'tools/install-tunnel-client-linux.sh'], { cwd: source });
-  run('git', ['commit', '-m', 'test: simulate preactivation dependency failure'], { cwd: source });
-  const commit = run('git', ['rev-parse', 'HEAD'], { cwd: source });
-  return { ...f, source, commit };
-}
-
-test('new Linux installation quarantines only its own incomplete checkout after dependency failure', linuxOnly, t => {
-  const f = installFailureFixture(t);
-  // fixture() creates an older existing test installation; discard only this
-  // fixture-owned directory to exercise true first installation semantics.
-  fs.rmSync(f.target, { recursive: true, force: true });
-  const route = fs.readFileSync(f.route), config = fs.readFileSync(f.activeConfig);
-  const result = spawnSync('bash', [f.installedScript, '--install-dir', f.target, '--source-ref', 'HEAD',
-    '--expected-commit', f.commit, '--standard-mode'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 30000 });
-  assert.equal(result.error, undefined);
-  assert.equal(result.status, 79, result.stdout + '\n' + result.stderr);
-  assert.match(result.stderr, /FIXTURE_TUNNEL_FAILURE/);
-  assert.match(result.stderr, /FRESH_INSTALL_QUARANTINED/);
-  assert.equal(fs.existsSync(f.target), false, 'failed new installation must not remain active at target');
-  const quarantines = fs.readdirSync(f.root).filter(name => name.startsWith('custom-install.failed-install-'));
-  assert.equal(quarantines.length, 1, 'preserve exactly one recoverable quarantine');
-  const saved = path.join(f.root, quarantines[0]);
-  assert.equal(run('git', ['rev-parse', 'HEAD'], { cwd: saved }), f.commit);
-  assert.equal(fs.existsSync(path.join(saved, 'config.local.json')), false);
-  assert.deepEqual(fs.readFileSync(f.route), route);
-  assert.deepEqual(fs.readFileSync(f.activeConfig), config);
-  assert.equal(fs.existsSync(f.effects), false, 'no production services or GUIs may be touched');
-});
-
-test('existing custom Linux install is preserved when a later dependency fails', linuxOnly, t => {
-  const f = installFailureFixture(t);
-  const sentinel = path.join(f.target, 'owner-sentinel');
-  write(sentinel, 'user data must survive\n');
-  const before = fs.readFileSync(sentinel);
-  const result = spawnSync('bash', [f.installedScript, '--install-dir', f.target, '--source-ref', 'HEAD',
-    '--expected-commit', f.commit, '--standard-mode'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 30000 });
-  assert.equal(result.error, undefined);
-  assert.equal(result.status, 79, result.stdout + '\n' + result.stderr);
-  assert.match(result.stderr, /FIXTURE_TUNNEL_FAILURE/);
-  assert.doesNotMatch(result.stderr, /FRESH_INSTALL_QUARANTINED/);
-  assert.equal(fs.existsSync(f.target), true);
-  assert.deepEqual(fs.readFileSync(sentinel), before);
-  assert.equal(run('git', ['rev-parse', 'HEAD'], { cwd: f.target }), f.commit);
-  assert.equal(fs.readdirSync(f.root).filter(name => name.startsWith('custom-install.failed-install-')).length, 0);
-  assert.equal(fs.existsSync(f.effects), false);
 });

@@ -36,6 +36,9 @@ case "$(uname -m)" in
 esac
 
 ASSET="tunnel-client-v${VERSION}-linux-${ARCH}.zip"
+PIN_ASSET_SHA="$(node "$JSON_FIELD" --file "$PIN_FILE" --field "linuxAssets.$ARCH.assetSha256")"
+PIN_BINARY_SHA="$(node "$JSON_FIELD" --file "$PIN_FILE" --field "linuxAssets.$ARCH.binarySha256")"
+[[ "$PIN_ASSET_SHA" =~ ^[0-9a-f]{64}$ && "$PIN_BINARY_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid architecture-specific tunnel-client pin.' >&2; exit 1; }
 BASE="https://github.com/openai/tunnel-client/releases/download/${RELEASE_TAG}"
 FINAL_DIR="$INSTALL_DIR/tools/tunnel-client-v${VERSION}-linux-${ARCH}"
 FINAL_EXE="$FINAL_DIR/tunnel-client"
@@ -64,14 +67,26 @@ curl_release_fetch() {
 }
 
 verify_existing() {
-  [[ -x "$FINAL_EXE" ]] || return 1
-  local actual
-  actual="$("$FINAL_EXE" --version 2>/dev/null || true)"
-  [[ "$actual" == "$VERSION+$UPSTREAM_COMMIT"* ]]
+  # Never run a version probe before checking installer-recorded provenance and bytes.
+  [[ -d "$FINAL_DIR" && ! -L "$FINAL_DIR" && -f "$FINAL_EXE" && ! -L "$FINAL_EXE" && -x "$FINAL_EXE" ]] || return 1
+  [[ -f "$META_FILE" && ! -L "$META_FILE" ]] || return 1
+  local expected actual asset_sha version_text
+  [[ "$(node "$JSON_FIELD" --file "$META_FILE" --field schema 2>/dev/null)" == 1 ]] || return 1
+  [[ "$(node "$JSON_FIELD" --file "$META_FILE" --field version 2>/dev/null)" == "$VERSION" ]] || return 1
+  [[ "$(node "$JSON_FIELD" --file "$META_FILE" --field releaseTag 2>/dev/null)" == "$RELEASE_TAG" ]] || return 1
+  [[ "$(node "$JSON_FIELD" --file "$META_FILE" --field upstreamCommit 2>/dev/null)" == "$UPSTREAM_COMMIT" ]] || return 1
+  [[ "$(node "$JSON_FIELD" --file "$META_FILE" --field asset 2>/dev/null)" == "$ASSET" ]] || return 1
+  asset_sha="$(node "$JSON_FIELD" --file "$META_FILE" --field assetSha256 2>/dev/null)" || return 1
+  expected="$(node "$JSON_FIELD" --file "$META_FILE" --field binarySha256 2>/dev/null)" || return 1
+  [[ "$asset_sha" == "$PIN_ASSET_SHA" && "$expected" == "$PIN_BINARY_SHA" ]] || return 1
+  actual="$(sha256sum -- "$FINAL_EXE" | awk '{print $1}')" || return 1
+  [[ "$actual" == "$PIN_BINARY_SHA" ]] || return 1
+  version_text="$("$FINAL_EXE" --version 2>/dev/null || true)"
+  [[ "$version_text" == "$VERSION+$UPSTREAM_COMMIT"* ]]
 }
 
 if [[ -e "$FINAL_DIR" ]]; then
-  verify_existing || { echo "Existing pinned tunnel-client is incomplete or has the wrong version: $FINAL_DIR" >&2; exit 1; }
+  verify_existing || { echo "Existing pinned tunnel-client provenance, digest or version verification failed; preserve the existing directory and recover from the pinned release: $FINAL_DIR" >&2; exit 1; }
   echo "TUNNEL_CLIENT_INSTALL_REUSE version=$VERSION path=$FINAL_EXE"
   exit 0
 fi
@@ -88,7 +103,7 @@ ACTUAL_SUMS_SHA="$(sha256sum "$TMP/SHA256SUMS.txt" | awk '{print $1}')"
 [[ "$ACTUAL_SUMS_SHA" == "$SUMS_SHA" ]] || { echo 'Tunnel-client SHA256SUMS pin mismatch.' >&2; exit 1; }
 
 EXPECTED_ASSET_SHA="$(awk -v f="$ASSET" '$2==f {print $1}' "$TMP/SHA256SUMS.txt" | head -n1)"
-[[ "$EXPECTED_ASSET_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "Pinned tunnel-client asset is absent from SHA256SUMS: $ASSET" >&2; exit 1; }
+[[ "$EXPECTED_ASSET_SHA" == "$PIN_ASSET_SHA" ]] || { echo "Tunnel-client source pin and checksum manifest disagree: $ASSET" >&2; exit 1; }
 
 curl_release_fetch "$BASE/$ASSET" "$TMP/$ASSET"
 ACTUAL_ASSET_SHA="$(sha256sum "$TMP/$ASSET" | awk '{print $1}')"
@@ -98,9 +113,11 @@ mkdir -p "$STAGE"
 unzip -q "$TMP/$ASSET" -d "$STAGE"
 chmod +x "$STAGE/tunnel-client" "$STAGE/cloudflared" 2>/dev/null || true
 [[ -x "$STAGE/tunnel-client" ]] || { echo 'Tunnel-client archive did not contain an executable tunnel-client.' >&2; exit 1; }
+[[ -f "$STAGE/tunnel-client" && ! -L "$STAGE/tunnel-client" ]] || { echo 'Tunnel-client archive member is not a regular file.' >&2; exit 1; }
+BINARY_SHA="$(sha256sum "$STAGE/tunnel-client" | awk '{print $1}')"
+[[ "$BINARY_SHA" == "$PIN_BINARY_SHA" ]] || { echo 'Tunnel-client binary SHA-256 mismatch before version probe.' >&2; exit 1; }
 VERSION_TEXT="$("$STAGE/tunnel-client" --version 2>&1)"
 [[ "$VERSION_TEXT" == "$VERSION+$UPSTREAM_COMMIT"* ]] || { echo "Tunnel-client binary provenance mismatch: $VERSION_TEXT" >&2; exit 1; }
-BINARY_SHA="$(sha256sum "$STAGE/tunnel-client" | awk '{print $1}')"
 
 mv "$STAGE" "$FINAL_DIR"
 TMP_META="$META_FILE.tmp-$$"

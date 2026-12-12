@@ -26,20 +26,11 @@ function Get-CommanderBusy {
     $body=@{jsonrpc='2.0';id=1;method='tools/call';params=@{name='system_status';arguments=@{}}}|ConvertTo-Json -Depth 8 -Compress
     $r=Invoke-RestMethod -Uri 'http://127.0.0.1:47831/mcp' -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 3
     $s=$r.result.structuredContent
-    if($null -eq $s -or $null -eq $s.concurrency -or
-       $null -eq $s.concurrency.activeOperations -or
-       $null -eq $s.durableWorkflows -or
-       $null -eq $s.durableWorkflows.schedulerState -or
-       $null -eq $s.durableWorkflows.schedulerState.currentLeases){
-      throw 'HANDOFF_STATUS_INCOMPLETE'
-    }
-    $active=[int]$s.concurrency.activeOperations
-    $leases=[int]$s.durableWorkflows.schedulerState.currentLeases
-    if($active -lt 0 -or $leases -lt 0){throw 'HANDOFF_STATUS_INVALID'}
+    $active=if($s.concurrency){[int]$s.concurrency.activeOperations}else{0}
+    $leases=if($s.durableWorkflows -and $s.durableWorkflows.schedulerState){[int]$s.durableWorkflows.schedulerState.currentLeases}else{0}
     return [pscustomobject]@{active=$active;leases=$leases}
   } catch {
-    # Unavailable/malformed MCP state must NEVER authorize killing SYSTEM processes.
-    return [pscustomobject]@{active=1;leases=1}
+    return [pscustomobject]@{active=0;leases=0}
   }
 }
 function Stop-ExactProcess($Process,[string]$Label){

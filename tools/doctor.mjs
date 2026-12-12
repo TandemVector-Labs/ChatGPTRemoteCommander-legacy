@@ -42,6 +42,13 @@ function validateRequestTarget(value) {
   return url.href;
 }
 
+function validateTimeout(value) {
+  if (!Number.isSafeInteger(value) || value < 500 || value > 30000) {
+    throw new Error('--timeout-ms must be an integer between 500 and 30000');
+  }
+  return value;
+}
+
 export function parseArgs(argv) {
   const out = { endpoint: DEFAULT_ENDPOINT, expectedDevice: null, expectedVersion: null, configPath: null, json: false, timeoutMs: DEFAULT_TIMEOUT_MS };
   for (let i = 0; i < argv.length; i += 1) {
@@ -54,24 +61,46 @@ export function parseArgs(argv) {
     else if (arg === '--timeout-ms') out.timeoutMs = Number(argv[++i]);
     else throw new Error(`unknown argument: ${arg}`);
   }
-  if (!Number.isInteger(out.timeoutMs) || out.timeoutMs < 500 || out.timeoutMs > 30000) {
-    throw new Error('--timeout-ms must be an integer between 500 and 30000');
-  }
-  validateEndpoint(out.endpoint);
+  out.timeoutMs = validateTimeout(out.timeoutMs);
+    validateEndpoint(out.endpoint);
   return out;
 }
 
 async function readBounded(response) {
   const declared = Number(response.headers.get('content-length') || 0);
-  if (declared > MAX_RESPONSE_BYTES) throw new Error('response too large');
-  const text = await response.text();
-  if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) throw new Error('response too large');
-  return text;
+  if (declared > MAX_RESPONSE_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('response too large');
+  }
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
+  let text = '';
+  let complete = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        complete = true;
+        break;
+      }
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) throw new Error('response too large');
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) throw new Error('response too large');
+    return text;
+  } finally {
+    if (!complete) await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }
 
 async function requestJson(url, init, timeoutMs) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), validateTimeout(timeoutMs));
   try {
     const target = validateRequestTarget(url);
     const response = await fetch(target, { ...init, signal: controller.signal, redirect: 'error' });
@@ -111,7 +140,7 @@ export async function runDoctor(options = {}) {
   const pkg = JSON.parse(await readFile(packagePath, 'utf8'));
   const endpoint = validateEndpoint(options.endpoint || DEFAULT_ENDPOINT);
   const expectedVersion = options.expectedVersion || pkg.version;
-  const timeoutMs = options.timeoutMs || DEFAULT_TIMEOUT_MS;
+  const timeoutMs = validateTimeout(options.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : options.timeoutMs);
   const checks = [];
   const warnings = [];
   let id = 1;

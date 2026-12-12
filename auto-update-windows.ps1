@@ -248,11 +248,7 @@ function Get-FreePort([System.Collections.Generic.HashSet[int]]$Used){
   throw 'NO_PRIVATE_BACKEND_PORT'
 }
 function Test-VersionGreater([string]$Left,[string]$Right){
-  $helper=Join-Path $PSScriptRoot 'tools\semver-release.mjs'
-  if(-not(Test-Path -LiteralPath $helper -PathType Leaf)){throw 'AUTO_UPDATE_VERSION_COMPARE_HELPER_MISSING'}
-  $comparison=(& node.exe $helper compare $Left $Right | Out-String).Trim()
-  if($LASTEXITCODE -ne 0 -or $comparison -notin @('gt','eq','lt')){throw 'AUTO_UPDATE_VERSION_COMPARE_INVALID'}
-  return ($comparison -ceq 'gt')
+  try{return ([version]$Left -gt [version]$Right)}catch{throw "AUTO_UPDATE_VERSION_COMPARE_INVALID left=$Left right=$Right"}
 }
 function Get-LatestTag {
   if($SourceRef){ return $SourceRef }
@@ -260,8 +256,7 @@ function Get-LatestTag {
   try{
     $latest=Invoke-WebRequest -Method Head -Uri 'https://github.com/GOD13emad/ChatGPTRemoteCommander/releases/latest' -MaximumRedirection 5 -TimeoutSec 20 -Headers @{'User-Agent'='ChatGPTRemoteCommander-Updater'}
     $effective=[string]$latest.BaseResponse.RequestMessage.RequestUri.AbsoluteUri
-    # Require canonical HTTPS GitHub release origin and exact repository path.
-    if($effective -cmatch '^https://github[.]com/GOD13emad/ChatGPTRemoteCommander/releases/tag/(v\d+\.\d+\.\d+)$'){ $tag=[string]$Matches[1] }
+    if($effective -match '/releases/tag/(v\d+\.\d+\.\d+)$'){ $tag=[string]$Matches[1] }
   }catch{}
   if($tag -match '^v\d+\.\d+\.\d+$'){ return $tag }
   $release=Invoke-RestMethod 'https://api.github.com/repos/GOD13emad/ChatGPTRemoteCommander/releases/latest' -Headers @{'User-Agent'='ChatGPTRemoteCommander-Updater'} -TimeoutSec 20
@@ -969,91 +964,11 @@ try{
   $primaryConfig=Read-Json (Get-PrimaryConfig)
   if(-not $Force -and $primaryConfig.autoUpdate.enabled-ne $true){Log 'AUTO_UPDATE_DISABLED';$report.status='DISABLED';Atomic-Json $ResultFile $report;exit 0}
   $ref=Get-LatestTag
-  # Skip staging obsolete Stable checkouts while a newer approved Preview route runs.
-  # Explicit -Force and SHA refs keep their existing qualification semantics.
-  if(-not $Force -and $ref -match '^v(\d+\.\d+\.\d+)$'){
-    $tagVersion=[string]$Matches[1]
-    $routeFile=Get-RoutePath 'default'
-    if(Test-Path -LiteralPath $routeFile -PathType Leaf){
-      $routeDoc=Read-Json $routeFile
-      $activeVersion=[string]$routeDoc.active.version
-      if($routeDoc.schema -ne 1 -or [string]$routeDoc.profile -ne 'default' -or
-         $activeVersion -notmatch '^\d+\.\d+\.\d+(?:-(?:dev|rc)\.[1-9]\d*)?$' -or
-         [string]$routeDoc.active.commit -notmatch '^[0-9a-f]{40}$'){
-        throw 'AUTO_UPDATE_ACTIVE_ROUTE_UNVERIFIED'
-      }
-      if(Test-VersionGreater $activeVersion $tagVersion){
-        $report.status='NEWER_CURRENT'
-        $report.ref=$ref
-        $report.version=$tagVersion
-        $report.currentVersion=$activeVersion
-        $report.authoritySource='PERSISTED_ROUTE_PRESTAGE'
-        $report.completedAt=(Get-Date).ToUniversalTime().ToString('o')
-        Atomic-Json $ResultFile $report
-        Log "AUTO_UPDATE_NEWER_PERSISTED_ROUTE_PRESTAGE current=$activeVersion target=$tagVersion"
-        exit 0
-      }
-    }
-  }
   $stage=Stage-Release $ref
   $report.ref=$ref;$report.commit=$stage.Commit;$report.version=$stage.Version
   $script:QualificationCommit=$stage.Commit
-  # R-fleet: An accepted newer route is a durable version authority even when
-  # the canonical MCP is temporarily unavailable during a restart. An unattended
-  # Stable check must not silently replace a newer approved preview with Stable.
-  # An explicit -Force remains the deliberate rollback escape hatch.
-  if(-not $Force){
-    $persistedRoutePath=Get-RoutePath 'default'
-    if(Test-Path -LiteralPath $persistedRoutePath -PathType Leaf){
-      $persistedRoute=Read-Json $persistedRoutePath
-      $persistedVersion=[string]$persistedRoute.active.version
-      if(-not $persistedVersion){throw 'AUTO_UPDATE_PERSISTED_ROUTE_VERSION_MISSING'}
-      if(Test-VersionGreater $persistedVersion $stage.Version){
-        $report.status='NEWER_CURRENT'
-        $report.currentVersion=$persistedVersion
-        $report.authoritySource='PERSISTED_ROUTE'
-        $report.completedAt=(Get-Date).ToUniversalTime().ToString('o')
-        Atomic-Json $ResultFile $report
-        Log "AUTO_UPDATE_NEWER_PERSISTED_ROUTE current=$persistedVersion target=$($stage.Version)"
-        exit 0
-      }
-    }
-  }
   $currentStatus=$null
   try{$currentStatus=Invoke-Mcp 47831 'system_status'}catch{}
-  # Route authority is durable. A transient MCP status timeout cannot
-  # silently authorize a downgrade to an older stable GitHub release.
-  if(-not $Force){
-    $routePath=Get-RoutePath 'default'
-    if(Test-Path -LiteralPath $routePath -PathType Leaf){
-      try{
-        $routed=Read-Json $routePath
-        $routedVersion=[string]$routed.active.version
-        if($routed.schema -ne 1 -or $routed.profile -ne 'default' -or
-           $routedVersion -notmatch '^\d+\.\d+\.\d+(?:-(?:dev|rc)\.[1-9]\d*)?$' -or
-           [string]$routed.active.commit -notmatch '^[0-9a-f]{40}$'){
-          throw 'INVALID_ACTIVE_ROUTE'
-        }
-      }catch{throw 'AUTO_UPDATE_ACTIVE_ROUTE_UNVERIFIED'}
-      if(Test-VersionGreater $routedVersion $stage.Version){
-        $report.status='NEWER_CURRENT';$report.currentVersion=$routedVersion
-        $report.completedAt=(Get-Date).ToUniversalTime().ToString('o')
-        Atomic-Json $ResultFile $report
-        Log "AUTO_UPDATE_NEWER_CURRENT current=$routedVersion latest=$($stage.Version) source=route"
-        exit 0
-      }
-      if(-not $currentStatus){throw 'AUTO_UPDATE_ACTIVE_MCP_STATUS_UNVERIFIED'}
-      if([string]$currentStatus.version -ne $routedVersion){throw 'AUTO_UPDATE_ROUTE_MCP_VERSION_CONFLICT'}
-    } elseif(-not $currentStatus){
-      # A fresh isolated install may contain package.json but have no live server
-      # or previous update receipt. Only a known deployed direct runtime is
-      # blocked when its MCP status is unavailable.
-      $directListeners=@(Get-NetTCPConnection -State Listen -LocalPort 47831 -ErrorAction SilentlyContinue)
-      if($directListeners.Count -gt 0 -or (Test-Path -LiteralPath $ResultFile -PathType Leaf)){
-        throw 'AUTO_UPDATE_DIRECT_MCP_STATUS_UNVERIFIED'
-      }
-    }
-  }
   if(-not $Force -and $currentStatus -and (Test-VersionGreater ([string]$currentStatus.version) $stage.Version)){
     $report.status='NEWER_CURRENT';$report.currentVersion=[string]$currentStatus.version;$report.completedAt=(Get-Date).ToUniversalTime().ToString('o')
     Atomic-Json $ResultFile $report
@@ -1200,7 +1115,7 @@ try{
     $p=Start-Backend $stage.Dir $cfg $stateDir
     $currentCandidate=[pscustomobject]@{Profile=$t.Profile;Port=$port;Process=$p;ConfigPath=$cfg}
     $h=Wait-Health $port $stage.Version $sha $t.Profile
-    & node.exe (Join-Path $stage.Dir 'tools\doctor.mjs') --url "http://127.0.0.1:$port/mcp" --expected-device $device --expected-version $stage.Version --config $cfg --timeout-ms 15000 --json
+    & node.exe (Join-Path $stage.Dir 'tools\doctor.mjs') --url "http://127.0.0.1:$port/mcp" --expected-device $device --expected-version $stage.Version --config $cfg --json
     if($LASTEXITCODE-ne 0){throw "CANDIDATE_DOCTOR_FAIL profile=$($t.Profile)"}
     $status=Invoke-Mcp $port 'system_status'
     $expected=Read-Json $cfg
@@ -1245,7 +1160,7 @@ try{
     $p=Start-Backend $stage.Dir $finalCfg $stateDir
     $currentCandidate=[pscustomobject]@{Profile=$t.Profile;Port=$port;Process=$p;ConfigPath=$finalCfg}
     [void](Wait-Health $port $stage.Version $finalSha $t.Profile)
-    & node.exe (Join-Path $stage.Dir 'tools\doctor.mjs') --url "http://127.0.0.1:$port/mcp" --expected-device $device --expected-version $stage.Version --config $finalCfg --timeout-ms 15000 --json
+    & node.exe (Join-Path $stage.Dir 'tools\doctor.mjs') --url "http://127.0.0.1:$port/mcp" --expected-device $device --expected-version $stage.Version --config $finalCfg --json
     if($LASTEXITCODE-ne 0){throw "FINAL_CANDIDATE_DOCTOR_FAIL profile=$($t.Profile)"}
     if((Read-Json $finalCfg).durableWorkflows.enabled-eq $true){
       $wf=Invoke-Mcp $port 'workflow_health'

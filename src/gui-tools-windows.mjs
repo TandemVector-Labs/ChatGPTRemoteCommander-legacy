@@ -45,7 +45,6 @@ export function createGuiController({ platform = process.platform, now = () => p
   let session = null;
   let frame = null;
   let busy = false;
-  let queuedObservation = null;
   let uncertain = false;
   function current() {
     if (session && session.expires <= now()) { session = null; frame = null; closeInvoke(); }
@@ -54,7 +53,7 @@ export function createGuiController({ platform = process.platform, now = () => p
   function owns(value) {
     if (!current() || !sameToken(value, session.id)) throw guiError('GUI_LEASE_REQUIRED_OR_EXPIRED');
   }
-  async function execute(ctx, name, raw = {}, alreadyWaited = false) {
+  async function execute(ctx, name, raw = {}) {
     const input = validateGuiInput(name, raw);
     const rule = GUI_RULES.get(name);
     const power = ctx.config?.powerMode;
@@ -66,68 +65,19 @@ export function createGuiController({ platform = process.platform, now = () => p
     try { pendingIncident = await incidentStore.pending(); }
     catch { incidentStoreUnavailable = true; } // A corrupt/unreadable record never grants input.
     const uncertainNow = uncertain || !!pendingIncident;
-    // Any observed safety stop, disabled input or unreadable J01 evidence
-    // permanently revokes a preexisting takeover lease. Recovery of the
-    // underlying condition never silently restores prior desktop input rights.
-    if ((!enabled || blocked || incidentStoreUnavailable || uncertainNow) &&
-        current()?.mode === 'takeover') {
-      session.mode = 'observe';
-      session.authorization = uncertainNow ?
-        'incident-observe-only' : 'safety-stop-revoked';
-      frame = null;
-    }
-    if (name === 'gui_status' && (!enabled || blocked || incidentStoreUnavailable)) return {
-      enabled, available: false, inputAvailable: false, blocked, uncertain: uncertainNow,
-      busy, leased: !!current(), incidentStoreUnavailable, incidentPending: !!pendingIncident,
+    if (name === 'gui_status' && (!enabled || blocked || uncertainNow || incidentStoreUnavailable)) return {
+      enabled, available: false, blocked, uncertain: uncertainNow, busy, leased: !!current(),
+      incidentStoreUnavailable, incidentPending: !!pendingIncident,
       reason: !supported ? 'PLATFORM_BACKEND_UNSUPPORTED' : blocked ? 'LOCAL_GUI_STOP' :
-        incidentStoreUnavailable ? 'GUI_INCIDENT_STORAGE_UNAVAILABLE' : 'GUI_DISABLED'
+        incidentStoreUnavailable ? 'GUI_INCIDENT_STORAGE_UNAVAILABLE' :
+        uncertainNow ? 'NATIVE_OUTCOME_UNCERTAIN_RESTART_REQUIRED' : 'GUI_DISABLED'
     };
     if (!enabled) throw guiError('GUI_DISABLED_OR_UNSUPPORTED');
     if (blocked) throw guiError('GUI_LOCAL_STOP');
     if (incidentStoreUnavailable) throw guiError('GUI_INCIDENT_STORAGE_UNAVAILABLE');
-    // An unacknowledged historical input may already have executed. Read-only
-    // desktop observation must not be confused with permission to send input:
-    // this code never resolves/replays the journal or opens a takeover lease.
-    const observeOnly = uncertainNow;
-    if (name === 'gui_status' && observeOnly) {
-      let native = {ok:false,available:false};
-      if (!busy) {
-        try {native=await invoke({action:'status',stopFile});}
-        catch { /* A read-only backend failure cannot release the incident. */ }
-      }
-      const readOnlyAvailable=native?.ok===true&&native.available===true;
-      return {
-        enabled, available: false, readOnlyAvailable, inputAvailable: false,
-        blocked:false, uncertain:true, busy, leased: !!current(),
-        incidentStoreUnavailable:false, incidentPending:!!pendingIncident,
-        incident:pendingIncident??null, reason:'GUI_INCIDENT_REVIEW_REQUIRED'
-      };
-    }
-    if (observeOnly) {
-      const observations = new Set([
-        'gui_session_begin','gui_session_renew','gui_session_end',
-        'gui_screenshot','gui_cursor_position','gui_list_windows'
-      ]);
-      if (!observations.has(name) ||
-          (name==='gui_session_begin' && input.mode==='takeover'))
-        throw guiError('GUI_INCIDENT_REVIEW_REQUIRED');
-    }
-    // One bounded waiter for read-only observation or lease cleanup only.
-    // Never queue mouse/keyboard/focus; their observed frame could be stale.
-    if (busy) {
-      const readOnly = new Set(['gui_status','gui_screenshot','gui_list_windows','gui_cursor_position','gui_session_end']);
-      if (alreadyWaited || !readOnly.has(name) || queuedObservation) throw guiError('GUI_BUSY');
-      await new Promise((resolve, reject) => {
-        const ticket = { resolve, timer: null };
-        ticket.timer = setTimeout(() => {
-          if (queuedObservation === ticket) queuedObservation = null;
-          reject(guiError('GUI_BUSY'));
-        }, 2500);
-        queuedObservation = ticket;
-      });
-      // Full re-admission: STOP, incident, lease, permissions and frame state may have changed.
-      return execute(ctx, name, raw, true);
-    }
+    if (uncertainNow) throw guiError('GUI_OUTCOME_UNCERTAIN_RESTART_REQUIRED');
+    // No stale action queue: concurrent work must retry with a NEW observation.
+    if (busy) throw guiError('GUI_BUSY');
     busy = true;
     try {
       if (name === 'gui_session_begin') {
@@ -136,15 +86,21 @@ export function createGuiController({ platform = process.platform, now = () => p
         if (status?.ok !== true) throw guiError(status?.error || 'GUI_NATIVE_FAILED');
         if (status.available !== true) throw guiError('GUI_DESKTOP_UNAVAILABLE');
         const ownerAuthorizedFallback = cfg.ownerAuthorizedTakeover === true && ctx.config?.capabilityProfile?.tier === 'FULL_POWER' && ctx.config?.capabilityProfile?.explicitlyAuthorized === true;
-        const mode = observeOnly ? 'observe' : input.mode ?? (ownerAuthorizedFallback ? 'takeover' : 'observe');
-        session = { id: token(), expires: now() + (input.ttlSeconds ?? 60) * 1000, mode, authorization: observeOnly ? 'incident-observe-only' : input.mode === 'takeover' ? 'per-call' : ownerAuthorizedFallback ? 'owner-persisted' : 'observe-default' };
+        const mode = input.mode ?? (ownerAuthorizedFallback ? 'takeover' : 'observe');
+        session = { id: token(), expires: now() + (input.ttlSeconds ?? 60) * 1000, mode, authorization: input.mode === 'takeover' ? 'per-call' : ownerAuthorizedFallback ? 'owner-persisted' : 'observe-default' };
         frame = null;
         return { ok: true, lease: session.id, ttlSeconds: input.ttlSeconds ?? 60, mode, authorization: session.authorization, coordinationOnly: true, interactiveTakeover: mode === 'takeover' };
       }
       if (name === 'gui_status') {
         const status = await invoke({ action: 'status', stopFile });
         if (status?.ok !== true) throw guiError(status?.error || 'GUI_NATIVE_FAILED');
-        return { ...status, enabled, busy: false, leased: !!current(), backend: status.backend ?? (platform === 'win32' ? 'windows-user32-gdi' : 'gnome-shell-wayland'), policy: {
+        // A configured GUI without a native display is not operational. This
+        // distinguishes a headless/disconnected OS session from policy denial;
+        // do not imply a specific RDP cause without independent OS evidence.
+        const noDisplay = platform === 'win32' && status.available === false &&
+          Array.isArray(status.screens) && status.screens.length === 0;
+        return { ...status, ...(noDisplay && !status.reason ? { reason: 'GUI_NO_ACTIVE_DISPLAY' } : {}),
+          enabled, busy: false, leased: !!current(), backend: status.backend ?? (platform === 'win32' ? 'windows-user32-gdi' : 'gnome-shell-wayland'), policy: {
           allowScreenshot: cfg.allowScreenshot === true, allowMouse: cfg.allowMouse === true,
           allowKeyboard: cfg.allowKeyboard === true, allowWindowFocus: cfg.allowWindowFocus === true,
           defaultSessionMode: 'observe', explicitTakeoverRequired: true,
@@ -233,15 +189,7 @@ export function createGuiController({ platform = process.platform, now = () => p
         return { __mcpContent: [{ type: 'image', mimeType, data }, { type: 'text', text: JSON.stringify(structured) }], __structuredContent: structured };
       }
       return isInput ? { ...result, submitted: true, visualVerificationRequired: true } : result;
-    } finally {
-      busy = false;
-      if (queuedObservation) {
-        const ticket = queuedObservation;
-        queuedObservation = null;
-        clearTimeout(ticket.timer);
-        ticket.resolve();
-      }
-    }
+    } finally { busy = false; }
   }
   return { execute };
 }

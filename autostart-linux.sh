@@ -55,7 +55,8 @@ find_tunnel() {
     printf '%s\n' "$f"
     return 0
   done
-  command -v tunnel-client
+  # Fail closed: an arbitrary PATH executable is not a managed, pinned tunnel-client.
+  return 1
 }
 
 fallback_tunnel() {
@@ -207,7 +208,7 @@ start_tunnel() {
     [[ "$exe" == "$desired" ]] || [[ -n "$previous" ]] || previous="$exe"
     if [[ "$exe" == "$desired" ]] && tunnel_ready "$health"; then
       if control_plane_fresh "$health"; then
-        # Preserve rejected candidate quarantine while fallback is healthy.
+        rm -f "$reject_file"
         return 0
       fi
       if ! network_route_present; then
@@ -230,7 +231,7 @@ start_tunnel() {
 
   STARTED_TUNNEL_PID=""
   if launch_tunnel_with_exe "$profile" "$cred" "$desired" && wait_tunnel_ready "$health" "$STARTED_TUNNEL_PID"; then
-    # Keep rejected candidate quarantined after fallback succeeds.
+    rm -f "$reject_file"
     log "TUNNEL_READY profile=$profile pid=$STARTED_TUNNEL_PID port=$health exe=$desired"
     return 0
   fi

@@ -78,6 +78,11 @@ const shellCommand = process.platform === 'win32'
 const shell = await runShell(ctx, { command: shellCommand, cwd: root, timeoutMs: 5000 });
 assert.equal(shell.exitCode, 0);
 assert.match(shell.stdout, /POWER_SHELL_PASS/);
+for (const invalid of [NaN, Infinity, -1, 0, 500, 'malformed']) {
+  const invalidCtx={...ctx,config:{...ctx.config,powerMode:{...ctx.config.powerMode,maxCommandMs:invalid}}};
+  await assert.rejects(() => runShell(invalidCtx,{command:shellCommand,cwd:root,timeoutMs:5000}), /COMMAND_TIMEOUT_POLICY_INVALID/);
+}
+
 if (process.platform === 'linux') {
   // Non-interactive run_shell must not be a login shell: login-shell logout hooks
   // can turn an explicitly successful command into a false nonzero exit.

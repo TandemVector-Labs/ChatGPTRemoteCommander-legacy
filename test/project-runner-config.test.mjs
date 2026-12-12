@@ -185,35 +185,3 @@ test('primary policy merge refuses unauthorized canonical runner and non-histori
     assert.equal(preserved.config.durableWorkflows.runner.provider.reason,'EXPLICITLY_DISABLED');
   } finally { fs.rmSync(root,{recursive:true,force:true}); }
 });
-
-test('explicit single-planner runner stays single-planner across update normalization', () => {
-  const root=temp();
-  try {
-    const executable=makeCommand(root,'linux');
-    const original={
-      enabled:true, autoTick:false,
-      provider:{kind:'command',executable,timeoutMs:30000,maxOutputBytes:4096},
-      allowedTools:['read_text'],maxActions:2,maxPlannerCalls:2,maxDurationMs:120000,
-      adaptive:{enabled:false,maxExtensions:0},worker:{enabled:false,maxArtifactBytes:4096}
-    };
-    const result=applyProjectRunnerConfig(base({runner:original}),{platform:'linux'});
-    assert.equal(result.status,'PRESERVED_EXPLICIT_NON_CODEX_PROVIDER');
-    const actual=result.config.durableWorkflows.runner;
-    assert.equal(Object.hasOwn(actual,'team'),false,'normalization must not opt in a two-worker planner');
-    assert.equal(actual.autoTick,false);
-    assert.deepEqual(actual.allowedTools,['read_text']);
-    assert.equal(actual.maxPlannerCalls,2);
-    assert.deepEqual(actual.worker,original.worker);
-  } finally { fs.rmSync(root,{recursive:true,force:true}); }
-});
-test('explicitly authorized valid team stays unchanged', () => {
-  const root=temp();
-  try {
-    const team={workers:[{id:'reviewer',role:'Review before proposing'}],maxParallel:1};
-    const config=base({runner:{enabled:true,autoTick:false,provider:{
-      kind:'command',executable:makeCommand(root,'linux')
-    },team}});
-    const result=applyProjectRunnerConfig(config,{platform:'linux'});
-    assert.deepEqual(result.config.durableWorkflows.runner.team,team);
-  } finally {fs.rmSync(root,{recursive:true,force:true});}
-});

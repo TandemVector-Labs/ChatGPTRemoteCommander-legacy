@@ -112,14 +112,14 @@ test('missing executable fails without returning operating system details', asyn
 });
 
 test('legacy configured provider timeout remains loadable but runtime stays transport-bounded', () => {
-  const planner = createCommandPlanner({ kind: 'command', executable: 'x', timeoutMs: 120000 });
+  const planner = createCommandPlanner({ kind: 'command', executable: process.execPath, timeoutMs: 120000 });
   assert.equal(planner.describe().timeoutMs, 30000);
 });
 
 test('input/configuration are bounded and command description hides argv', async t => {
   const { planner } = fixture(t, 'echo');
-  assert.throws(() => createCommandPlanner({ kind: 'command', executable: 'x', timeoutMs: 0 }), /INVALID_CONFIG/);
-  assert.throws(() => createCommandPlanner({ kind: 'command', executable: 'x', args: ['\0'] }), /INVALID_CONFIG/);
+  assert.throws(() => createCommandPlanner({ kind: 'command', executable: process.execPath, timeoutMs: 0 }), /INVALID_CONFIG/);
+  assert.throws(() => createCommandPlanner({ kind: 'command', executable: process.execPath, args: ['\0'] }), /INVALID_CONFIG/);
   await assert.rejects(planner.plan({ marker: 'x'.repeat(600000) }), { code: 'PLANNER_INPUT_LIMIT' });
   const circular = {}; circular.self = circular;
   await assert.rejects(planner.plan(circular), { code: 'PLANNER_INVALID_CONTEXT' });
@@ -146,4 +146,26 @@ test('explicitly authorized Codex planner remains proposal-only', () => {
   assert.equal(description.kind,'codex');
   assert.equal(description.mode,'proposal-only');
   assert.equal(description.controls,'read-only-disabled-action-features-and-event-validation');
+});
+
+test('trusted planner requires absolute executable selectors at launch',async()=>{
+  for(const executable of ['node','./node','../bin/node']){
+    assert.throws(()=>createCommandPlanner({kind:'command',executable,args:[]}),{code:'PLANNER_INVALID_CONFIG'});
+  }
+  const planner=createCommandPlanner({kind:'codex',executable:'codex.exe'},{allowCodex:true});
+  assert.equal(planner.describe().kind,'codex');
+  await assert.rejects(planner.plan({}),{code:'PLANNER_INVALID_CONFIG'});
+});
+test('system executable selection does not trust ambient SHELL or SystemRoot',async()=>{
+  const platform=await import('../src/platform.mjs');
+  const oldShell=process.env.SHELL,oldRoot=process.env.SystemRoot;
+  try{
+    process.env.SHELL='untrusted-shell';
+    process.env.SystemRoot='untrusted-root';
+    if(!platform.IS_WINDOWS)assert.equal(platform.shellSpec('true').file,'/bin/bash');
+    assert.equal(platform.WINDOWS_SYSTEM_TASKKILL_EXE,path.win32.join('C:\\Windows','System32','taskkill.exe'));
+  }finally{
+    if(oldShell===undefined)delete process.env.SHELL;else process.env.SHELL=oldShell;
+    if(oldRoot===undefined)delete process.env.SystemRoot;else process.env.SystemRoot=oldRoot;
+  }
 });

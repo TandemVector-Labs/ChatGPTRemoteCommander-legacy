@@ -72,14 +72,9 @@ test('unknown native input persists across fresh controller and never replays',(
  const status=await fresh.run('gui_status');
  assert.equal(status.uncertain,true);
  assert.equal(status.incidentPending,true);
- assert.equal(status.reason,'GUI_INCIDENT_REVIEW_REQUIRED');
- assert.equal(status.readOnlyAvailable,true);
- assert.equal(status.inputAvailable,false);
- const lease=await fresh.run('gui_session_begin',{mode:'observe'});
- assert.equal(lease.mode,'observe');
- await assert.rejects(fresh.run('gui_key_press',{lease:lease.lease,frame:'ignored',keys:['A']}),/GUI_INCIDENT_REVIEW_REQUIRED/);
- assert.equal(fresh.calls,2);
- assert.equal(await fs.readFile(file,'utf8'),json);
+ assert.equal(status.reason,'NATIVE_OUTCOME_UNCERTAIN_RESTART_REQUIRED');
+ await assert.rejects(fresh.run('gui_session_begin',{mode:'observe'}),/GUI_OUTCOME_UNCERTAIN/);
+ assert.equal(fresh.calls,0);
 }));
 test('strong Linux pre-dispatch no-effect proof clears pending evidence without replay',()=>ownFile(async file=>{
  const store=createGuiInputIncidentStore({file});
@@ -141,14 +136,9 @@ test('real child process termination leaves private pending evidence and blocks 
  const fresh=controller(createGuiInputIncidentStore({file}));
  const status=await fresh.run('gui_status');
  assert.equal(status.available,false);
- assert.equal(status.inputAvailable,false);
- assert.equal(status.incidentPending,true);
  assert.equal(status.uncertain,true);
- const observed=await fresh.run('gui_session_begin',{mode:'observe'});
- assert.equal(observed.mode,'observe');
- await assert.rejects(fresh.run('gui_mouse_click',{lease:observed.lease,frame:'ignored',x:1,y:1}),/GUI_INCIDENT_REVIEW_REQUIRED/);
- assert.equal(fresh.calls,2);
- assert.equal((await fs.readFile(file,'utf8')).includes('PENDING_NATIVE_EFFECT'),true);
+ await assert.rejects(fresh.run('gui_session_begin',{mode:'observe'}),/GUI_OUTCOME_UNCERTAIN/);
+ assert.equal(fresh.calls,0);
 }));
 test('read-only status and screenshot do not create a phantom incident',()=>ownFile(async file=>{
  const store=createGuiInputIncidentStore({file});

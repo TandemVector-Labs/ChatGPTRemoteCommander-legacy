@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { pathToFileURL, fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const sha256File = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -25,10 +25,46 @@ export function assertRouterStatusUrl(url, expectedPort) {
   return parsed.href;
 }
 
+const MAX_ROUTER_STATUS_BYTES = 2 * 1024 * 1024;
+export async function boundedRouterStatus(response) {
+  const length = response.headers.get('content-length');
+  if (length !== null) {
+    const bytes = Number(length);
+    if (!/^\d+$/.test(length) || !Number.isSafeInteger(bytes)) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error('ROUTER_STATUS_LENGTH_INVALID');
+    }
+    if (bytes > MAX_ROUTER_STATUS_BYTES) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error('ROUTER_STATUS_TOO_LARGE');
+    }
+  }
+  if (!response.body) throw new Error('ROUTER_STATUS_EMPTY');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let text = '', count = 0, complete = false;
+  try {
+    while (true) {
+      const part = await reader.read();
+      if (part.done) { complete = true; break; }
+      count += part.value.byteLength;
+      if (count > MAX_ROUTER_STATUS_BYTES) throw new Error('ROUTER_STATUS_TOO_LARGE');
+      text += decoder.decode(part.value, { stream: true });
+    }
+    text += decoder.decode();
+    return JSON.parse(text);
+  } finally {
+    if (!complete) await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
 async function routerStatus(url) {
   const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(2000) });
-  if (!response.ok) throw new Error('ROUTER_STATUS_HTTP_' + response.status);
-  const body = await response.json();
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('ROUTER_STATUS_HTTP_' + response.status);
+  }
+  const body = await boundedRouterStatus(response);
   if (body?.ok !== true || body?.router !== true) throw new Error('ROUTER_STATUS_INVALID');
   return body;
 }
@@ -60,17 +96,9 @@ function commandLine(pid) {
   pid = Number(pid);
   if (process.platform === 'win32') {
     const script = '$p=Get-CimInstance Win32_Process -Filter "ProcessId = ' + pid + '"; if($p){[Console]::Out.Write($p.CommandLine)}';
-    const result = spawnSync('pwsh.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 8000, maxBuffer: 64 * 1024 });
-    if (result.status === 0 && result.stdout?.trim()) return result.stdout;
-    // CIM may fail after a Windows account rename while an old logon token is still active.
-    // The native fallback is read-only; all missing/unverifiable identity remains DENIED.
-    const helper = fileURLToPath(new URL('./router-commandline-windows.ps1', import.meta.url));
-    const pidArg = String(pid);
-    const native = spawnSync('pwsh.exe',
-      ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', helper, '-ProcessId', pidArg],
-      { encoding: 'utf8', windowsHide: true, timeout: 12000, maxBuffer: 64 * 1024 });
-    if (native.status !== 0 || !native.stdout?.trim()) throw new Error('ROUTER_PROCESS_QUERY_FAILED');
-    return native.stdout;
+    const result = spawnSync('pwsh.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true });
+    if (result.status !== 0) throw new Error('ROUTER_PROCESS_QUERY_FAILED');
+    return result.stdout || '';
   }
   return fs.readFileSync('/proc/' + pid + '/cmdline').toString('utf8').replaceAll('\0', ' ');
 }

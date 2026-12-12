@@ -1,46 +1,21 @@
-. (Join-Path $PSScriptRoot 'machine-credential-trust.ps1')
-. (Join-Path $PSScriptRoot 'machine-runtime-trust.ps1')
-
 function Initialize-WindowsSupervisorRuntime(
   [string]$Root,
   [string]$OwnerUserProfile,
-  [bool]$BootCore,
-  [string]$CredentialScope = 'CurrentUser'
+  [bool]$BootCore
 ) {
   if ([string]::IsNullOrWhiteSpace($OwnerUserProfile)) { $OwnerUserProfile = $env:USERPROFILE }
   $OwnerUserProfile = [IO.Path]::GetFullPath($OwnerUserProfile)
   $local = Join-Path $OwnerUserProfile 'AppData\Local'
   $roaming = Join-Path $OwnerUserProfile 'AppData\Roaming'
-  $machineRuntime = $null
   if ($BootCore) {
-    $requiredRoot=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'ChatGPTRemoteCommander\machine-app'
-    if([IO.Path]::GetFullPath($Root).TrimEnd('\') -ine [IO.Path]::GetFullPath($requiredRoot).TrimEnd('\')){
-      throw 'BOOT_RECOVERY_MACHINE_APP_ROOT_REQUIRED'
-    }
-    $machineRuntime = Assert-RcMachineRuntimeStore
-    $env:USERPROFILE = $machineRuntime
-    $env:LOCALAPPDATA = Join-Path $machineRuntime 'local'
-    $env:APPDATA = $machineRuntime
-    $env:HOME = $machineRuntime
-  } else {
     $env:USERPROFILE = $OwnerUserProfile
     $env:LOCALAPPDATA = $local
     $env:APPDATA = $roaming
     $env:HOME = $OwnerUserProfile
   }
-  $credentials = Join-Path $local 'ChatGPTRemoteCommander\credentials'
-  if($BootCore){
-    if($CredentialScope -ne 'LocalMachine'){
-      throw 'BOOT_RECOVERY_MACHINE_CREDENTIAL_SCOPE_REQUIRED'
-    }
-    # Machine-scope credential blobs are never read from owner-writable
-    # ancestors. Verify every entry's ACL and refuse missing/unsafe roots.
-    . (Join-Path $Root 'machine-credential-trust.ps1')
-    $credentials = Assert-RcMachineCredentialStore
-  }
   return [pscustomobject]@{
     OwnerUserProfile=$OwnerUserProfile
-    CredDir=$credentials
+    CredDir=(Join-Path $local 'ChatGPTRemoteCommander\credentials')
     ProfileDir=(Join-Path $roaming 'tunnel-client')
     InstanceRoot=(Join-Path $local 'ChatGPTRemoteCommander\instances')
   }

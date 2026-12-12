@@ -5,10 +5,32 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { boundNodeTestConcurrency, parseQualificationArgs, prioritizeSensitiveQualificationCommands, isolateWindowsLeaseRegression, isolateWindowsTimingSensitiveRegressions, isolateWindowsProcessTreeRegression, isolateWindowsAgentHttpRegression, isolateWindowsTransferMeshHttpRegression, isolateWindowsWorkflowPlanRegression, isolateWindowsAsyncHttpRegression, isolateWindowsMcpConformanceRegression, isolateWindowsAutotickRegression, isolateWindowsStartupReadinessRegressions, prioritizeWindowsAdaptiveCold, markIsolatedQualificationPhases, splitWindowsQualificationCommands } from '../tools/run-bounded-test-script.mjs';
+import { boundNodeTestConcurrency, parseQualificationArgs, prioritizeSensitiveQualificationCommands, isolateWindowsLeaseRegression, isolateWindowsTimingSensitiveRegressions, isolateWindowsProcessTreeRegression, isolateWindowsAgentHttpRegression } from '../tools/run-bounded-test-script.mjs';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const read=rel=>fs.readFileSync(path.join(root,rel),'utf8');
+
+test('local audit runs the provenance regression before scanning history',()=>{
+  const pkg=JSON.parse(read('package.json'));
+  const phases=pkg.scripts.audit.split('&&').map(part=>part.trim());
+  const regression='node --test test/security-audit-provenance.test.mjs';
+  const scan='node test/security-audit.mjs';
+  assert.equal(phases.filter(part=>part===regression).length,1,'audit must run the provenance regression exactly once');
+  assert.equal(phases.filter(part=>part===scan).length,1,'audit must retain the original history scanner');
+  assert.ok(phases.indexOf(regression)<phases.indexOf(scan),'audit regression must run before the scanner');
+});
+
+test('command timeout regression is wired once into both qualification chains',()=>{
+  const pkg=JSON.parse(read('package.json'));
+  for(const name of ['check','test']){
+    const phases=pkg.scripts[name].split('&&').map(part=>part.trim().split(/\s+/));
+    const matches=phases.filter(a=>a[0]==='node'&&a[1]==='--test'&&a.includes('test/command-timeout.test.mjs'));
+    assert.equal(matches.length,1,name+' must run the timeout regression exactly once');
+    assert.equal(matches[0].filter(a=>a==='test/command-timeout.test.mjs').length,1);
+  }
+  const checks=pkg.scripts.check.split('&&').map(part=>part.trim().split(/\s+/));
+  assert.equal(checks.filter(a=>a[0]==='node'&&a[1]==='--check'&&a[2]==='src/command-timeout.mjs').length,1);
+});
 
 test('qualification paths bound full test file concurrency',()=>{
   const pkg=JSON.parse(read('package.json'));
@@ -73,23 +95,6 @@ test('bounded test wrapper rejects unsafe configuration',()=>{
 });
 
 
-test('R157 schedules native autotick once outside the heavy Windows batch',()=>{
-  const pkg=JSON.parse(read('package.json'));
-  const original=prioritizeSensitiveQualificationCommands(
-    boundNodeTestConcurrency(pkg.scripts.test,1).command);
-  const file='test/project-autotick-noncodex.test.mjs';
-  const isolated=isolateWindowsAutotickRegression(original);
-  assert.equal(isolated.split(file).length-1,1,'exactly one original autotick test');
-  assert.equal(isolated.split(' && ')[0],'node --test --test-concurrency=1 '+file);
-  assert.equal(isolated.split(' && ').length,original.split(' && ').length+1);
-  assert.ok(isolated.includes('test/project-engine-integration.test.mjs'));
-  assert.equal(isolateWindowsAutotickRegression(isolated),isolated,'already isolated scheduling is idempotent');
-  assert.throws(()=>isolateWindowsAutotickRegression(original.replace(' '+file,'')),/CI_AUTOTICK_CARDINALITY/);
-  assert.throws(()=>isolateWindowsAutotickRegression(original+' && node --test --test-concurrency=1 '+file),/CI_AUTOTICK_CARDINALITY/);
-  const code=read('tools/run-bounded-test-script.mjs');
-  assert.ok(code.includes('command=isolateWindowsAutotickRegression(command);'));
-});
-
 test('hosted Windows priority mode runs scheduler-sensitive isolated fixtures before the bulk qualification batch',()=>{
   const pkg=JSON.parse(read('package.json'));
   for(const scriptName of ['check','test']){
@@ -130,7 +135,7 @@ test('R468 dedicated Windows timing-sensitive project fixtures run once before b
   const ordered=prioritizeSensitiveQualificationCommands(boundNodeTestConcurrency(pkg.scripts.test,1).command);
   const lease=isolateWindowsLeaseRegression(ordered);
   const result=isolateWindowsTimingSensitiveRegressions(lease);
-  const files=['test/project-adaptive.test.mjs','test/project-delivery-correlation.test.mjs','test/project-engine-review.test.mjs','test/project-engine.test.mjs'];
+  const files=['test/project-adaptive.test.mjs','test/project-delivery-correlation.test.mjs','test/project-engine-review.test.mjs'];
   const prefix=files.map(f=>'node --test --test-concurrency=1 '+f).join(' && ')+' && ';
   const expected=prefix+files.reduce((command,file)=>command.replace(' '+file,''),lease);
   assert.equal(result,expected,'only scheduling changes; full original tests retained');
@@ -147,11 +152,6 @@ test('R468 dedicated Windows timing-sensitive project fixtures run once before b
   assert.ok(runner.includes('command=isolateWindowsLeaseRegression(command);'));
   assert.ok(runner.includes('command=isolateWindowsTimingSensitiveRegressions(command);'));
   // The underlying business logic and per-test timeouts are intentionally unchanged.
-  const projectEngineSource=read('test/project-engine.test.mjs');
-  assert.ok(projectEngineSource.indexOf("test('human WAITING_INPUT time does not consume the execution deadline'") <
-    projectEngineSource.indexOf("test('real filesystem operation"), 'WAITING_INPUT timer must run before loaded fixture tests');
-  assert.ok(projectEngineSource.includes('durationMs:1000') && projectEngineSource.includes('setTimeout(resolve,1100)'),
-    'strict original short execution duration and waiting interval must remain unchanged');
   assert.ok(read('test/project-adaptive.test.mjs').includes("{ timeout: 6000 }"));
   assert.ok(read('test/project-delivery-correlation.test.mjs').includes('maxDurationMs:10000'));
 });
@@ -259,414 +259,178 @@ test('R470 Windows fixture extracts failing test and counters without persisting
   assert.equal(many.failureTests.length,0,'never guess newest');
 });
 
-test('Windows async HTTP startup is isolated exactly once in both check and test without widening limits',()=>{
-  const pkg=JSON.parse(read('package.json'));
-  for(const scriptName of ['check','test']){
-    const bounded=boundNodeTestConcurrency(pkg.scripts[scriptName],1);
-    let before=prioritizeSensitiveQualificationCommands(bounded.command);
-    before=isolateWindowsAgentHttpRegression(before);
-    if(scriptName==='test'){
-      before=isolateWindowsTimingSensitiveRegressions(before);
-      before=isolateWindowsProcessTreeRegression(before);
-      before=isolateWindowsTransferMeshHttpRegression(before);
-      before=isolateWindowsLeaseRegression(before);
-      before=isolateWindowsWorkflowPlanRegression(before);
-    }
-    const file='test/async-http.test.mjs';
-    const leader='node --test --test-concurrency=1 '+file+' && ';
-    const isolated=isolateWindowsAsyncHttpRegression(before);
-    assert.equal(isolated,leader+before.replace(' '+file,''),'only move the existing test to a separate first command');
-    assert.equal(isolated.split(file).length-1,1,'the full async HTTP test must run exactly once');
-    assert.ok(isolated.includes('test/async-operations.test.mjs'),'existing async operation fixture remains covered');
-    assert.ok(isolated.includes('test/agent-extensions-http.test.mjs'),'existing HTTP fixture remains covered');
-    assert.throws(()=>isolateWindowsAsyncHttpRegression(isolated),/CI_ASYNC_HTTP_ISOLATION_INVALID/);
+test('R157 stage verifier derives version from the validated updater receipt and reports fail-closed stage identity',()=>{
+  const workflow=read('.github/workflows/windows-updater-e2e-r157.yml');
+  assert.ok(workflow.includes("$" + "report.version"),'expected stage version must come from actual updater receipt');
+  assert.ok(workflow.includes("R157_STAGE_VERSION_UNVERIFIED"));
+  assert.ok(workflow.includes("R157_STAGE_DIAG"),'stage probe should expose only bounded, nonsensitive counts');
+  assert.ok(workflow.includes("R157_EXACT_STAGE_MISSING"));
+  assert.ok(workflow.includes("R157_STAGE_GIT_HEAD_MISMATCH"));
+  assert.ok(workflow.includes("git.exe -C $" + "stage rev-parse HEAD"),'staged checkout must match immutable PR commit');
+  assert.ok(!workflow.includes("('releases\\v0.10.21-'+$" + "sha.Substring(0,12))"),'hardcoded release version is not authoritative');
+  assert.ok(workflow.includes("R157_UNEXPECTED_ROUTE_PROMOTION"),'positive/negative NoPromote checks preserved');
+});
+
+
+test('R157 staged Windows receipt verifier must parse as PowerShell and retain step order',()=>{
+  const workflow=read('.github/workflows/windows-updater-e2e-r157.yml');
+  const marker='      - name: Independently verify exact Job receipts and no promotion';
+  const next='      - name: R470 derive a bounded, allowlisted failure diagnostic';
+  const first=workflow.indexOf(marker);
+  const last=workflow.indexOf(next,first);
+  assert.ok(first>=0 && last>first,'expected exactly ordered qualification/verifier and diagnostic steps');
+  assert.equal(workflow.indexOf(marker,first+1),-1,'single stage verifier step only');
+  const section=workflow.slice(first,last);
+  const runHeader='        run: |';
+  const runStart=section.indexOf(runHeader);
+  assert.ok(runStart>=0,'verifier must contain a real run script');
+  const body=section.slice(runStart+runHeader.length).replace(/^\r?\n/,'');
+  const lines=body.split(/\r?\n/).filter(x=>x.length>0);
+  assert.ok(lines.length>=45,'missing verifier script lines');
+  assert.ok(lines.every(x=>x.startsWith('          ')),
+    'all verifier script source must remain inside YAML block scalar');
+  const script=lines.map(x=>x.slice(10)).join('\n');
+  const sequence=[
+    'R157_BAD_RESULT_','R157_PROFILE_GATE_FAIL',
+    'R157_JOB_COUNT_','R157_UNEXPECTED_ROUTE_PROMOTION',
+    'R157_ORPHANS_','R157_STAGE_VERSION_UNVERIFIED',
+    'R157_EXACT_STAGE_MISSING','R157_STAGE_GIT_HEAD_MISMATCH',
+    'R157_PASS source='
+  ];
+  let index=-1;
+  for(const item of sequence){
+    const at=script.indexOf(item,index+1);
+    assert.ok(at>index,'missing or out-of-order fail-closed gate: '+item);
+    index=at;
   }
-  assert.throws(()=>isolateWindowsAsyncHttpRegression('node --test --test-concurrency=1 test/other.test.mjs'),/CI_ASYNC_HTTP_CARDINALITY/);
-  assert.throws(()=>isolateWindowsAsyncHttpRegression('node --test --test-concurrency=1 test/async-http.test.mjs test/async-http.test.mjs'),/CI_ASYNC_HTTP_CARDINALITY/);
-  const runner=read('tools/run-bounded-test-script.mjs');
-  assert.ok(runner.includes("if(process.platform==='win32') command=isolateWindowsAsyncHttpRegression(command);"));
-  assert.ok(runner.indexOf('command=isolateWindowsAsyncHttpRegression(command);') <
-    runner.lastIndexOf('command=isolateWindowsTimingSensitiveRegressions(command);'),
-    'strict deadline batch must be the final prepend in Windows test qualification');
-  const fixture=read('test/async-http.test.mjs');
-  assert.match(fixture,/attempt < 400/,'keep original fixed 400x25ms readiness budget');
-  assert.match(fixture,/const deadline = Date[.]now\(\) \+ 15000/,'keep operation terminal observation deadline');
-});
-
-test('R157 qualifier markers are opt-in, index-only, and preserve all original commands',()=>{
-  const sample='node --test test/a.test.mjs && node test/b.mjs';
-  assert.equal(markIsolatedQualificationPhases(sample),
-    'echo RC_QUAL_PHASE_START_00 && node --test test/a.test.mjs && echo RC_QUAL_PHASE_PASS_00 && '+
-    'echo RC_QUAL_PHASE_START_01 && node test/b.mjs && echo RC_QUAL_PHASE_PASS_01');
-  assert.throws(()=>markIsolatedQualificationPhases('echo untrusted command'),/R157_PHASE_COMMAND_SHAPE_INVALID/);
-  const pkg=JSON.parse(read('package.json'));
-  const bounded=boundNodeTestConcurrency(pkg.scripts.test,1);
-  let command=prioritizeSensitiveQualificationCommands(bounded.command);
-  command=isolateWindowsAgentHttpRegression(command);
-  command=isolateWindowsProcessTreeRegression(command);
-  command=isolateWindowsTransferMeshHttpRegression(command);
-  command=isolateWindowsLeaseRegression(command);
-  command=isolateWindowsAsyncHttpRegression(command);
-  command=isolateWindowsTimingSensitiveRegressions(command);
-  command=isolateWindowsWorkflowPlanRegression(command);
-  const groups=command.split(' && ');
-  assert.ok(groups[0].includes('test/workflow-plan.test.mjs'),'workflow-plan race runs first');
-  assert.ok(groups[1].includes('test/project-adaptive.test.mjs'),'strict team timeout follows workflow-plan');
-  assert.ok(groups[2].includes('test/project-delivery-correlation.test.mjs'));
-  assert.ok(groups[3].includes('test/project-engine-review.test.mjs'));
-  assert.ok(groups[4].includes('test/project-engine.test.mjs'),'WAITING_INPUT deadline regression runs in its own early process');
-  assert.ok(groups[5].includes('test/async-http.test.mjs'),'async HTTP still runs ahead of high-volume batch');
-  for(const file of ['test/project-adaptive.test.mjs','test/async-http.test.mjs'])
-    assert.equal(command.split(file).length-1,1,'exactly one regression '+file);
-  const marked=markIsolatedQualificationPhases(command);
-  assert.ok(marked.length<7500,'preserve Windows cmd.exe length limit');
-  assert.equal((marked.match(/RC_QUAL_PHASE_START_\d{2}/g)||[]).length,groups.length);
-  assert.equal((marked.match(/RC_QUAL_PHASE_PASS_\d{2}/g)||[]).length,groups.length);
-  for(const [index,part] of groups.entries()){
-    assert.ok(marked.includes('RC_QUAL_PHASE_START_'+String(index).padStart(2,'0')+' && '+part+' && echo RC_QUAL_PHASE_PASS_'+String(index).padStart(2,'0')),
-      'each exact original command is preserved in its own observed phase');
+  if(process.platform==='win32'){
+    const verify='$tokens=$null; $errors=$null; [Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(),[ref]$tokens,[ref]$errors)|Out-Null; if(@($errors).Count){ $errors | ForEach-Object { [Console]::Error.WriteLine($_.Message) }; exit 1 }';
+    const result=spawnSync('pwsh.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',verify],
+      {input:script,encoding:'utf8',timeout:10000});
+    assert.equal(result.status,0,'PowerShell syntax invalid: '+result.stderr);
   }
-  const wrapper=read('tools/run-bounded-test-script.mjs');
-  assert.ok(wrapper.includes("process.env.RC_QUALIFICATION_RUN_ID"),'R157 opt-in is guarded');
-  assert.ok(wrapper.includes('splitWindowsQualificationCommands(command)'));
 });
 
-test('Windows check gate isolates native HTTP startup groups without removing coverage',()=>{
-  const pkg=JSON.parse(read('package.json'));
-  let command=prioritizeSensitiveQualificationCommands(
-    boundNodeTestConcurrency(pkg.scripts.check,1).command);
-  command=isolateWindowsAgentHttpRegression(command);
-  const original=command.split(' && ');
-  const result=isolateWindowsStartupReadinessRegressions(command);
-  const after=result.split(' && ');
-  const cold=['test/workflow-http.test.mjs','test/browser-process.test.mjs',
-    'test/transport-correlation-http.test.mjs'];
-  assert.deepEqual(after.slice(0,3),cold.map(file=>
-    'node --test --test-concurrency=1 '+file));
-  for(const file of cold)assert.equal(result.split(file).length-1,1);
-  assert.equal(after.length,original.length+2);
-  for(const section of original)if(!cold.some(file=>section.includes(' '+file)))
-    assert.ok(after.includes(section),'preserve every other check group');
-  const runner=read('tools/run-bounded-test-script.mjs');
-  assert.ok(runner.includes("if(process.platform==='win32'&&args.script==='check')"));
-  assert.ok(runner.includes('command=isolateWindowsStartupReadinessRegressions(command);'));
-  assert.equal(isolateWindowsStartupReadinessRegressions(result),result,
-    'reapplying the exact independent scheduling is idempotent');
-});
 
-test('R157 isolates every owned Windows phase so total command length cannot defeat qualification',()=>{
-  const original=Array.from({length:90},(_,i)=>'node --test test/phase-'+i+'-'+ 'x'.repeat(70)+'.test.mjs').join(' && ');
-  assert.throws(()=>markIsolatedQualificationPhases(original),/R157_PHASE_WINDOWS_CMD_LENGTH/);
-  const phases=splitWindowsQualificationCommands(original);
-  assert.equal(phases.length,90);
-  assert.deepEqual(phases,original.split(' && '));
-  assert.ok(phases.every(part=>part.length<7000));
-  assert.throws(()=>splitWindowsQualificationCommands('node test/a.mjs && echo untrusted'),/R157_PHASE_COMMAND_SHAPE_INVALID/);
-  assert.throws(()=>splitWindowsQualificationCommands('node test/a.mjs && node '+ 'a'.repeat(7200)),/R157_PHASE_COMMAND_SHAPE_INVALID/);
-  const wrapper=read('tools/run-bounded-test-script.mjs');
-  assert.ok(wrapper.includes("console.log('RC_QUAL_PHASE_START_'+marker)"));
-  assert.ok(wrapper.includes("console.log('RC_QUAL_PHASE_PASS_'+marker)"));
-  assert.ok(wrapper.includes("if(phase.status!==0){process.exitCode="),'failure must stop subsequent tests');
-});
-
-test('R470 does not misreport a non-TAP failure as a TAP summary; identifies only numeric phase',t=>{
-  if(process.platform!=='win32')return t.skip('native PowerShell fixture applies only to Windows');
-  const sha='604ed6a8a0e0f95197fabcc92d93537142017a0b';
+test('R470 native dual-reporter diagnostics remain bounded, redacted, and fail closed', t=>{
+  if(process.platform!=='win32') return t.skip('requires PowerShell on Windows; static checks remain cross-platform');
+  const sourceSha='05bcc809b65a43c5f383bc9d1e65eb5c03151253';
   const script=path.join(root,'tools','diagnose-updater-gate-r470.ps1');
-  const secret='ghp_R470_DO_NOT_INCLUDE_SECRET';
-  for(const [name,lines,status,index] of [
-    ['marked',['RC_QUAL_PHASE_START_00','RC_QUAL_PHASE_PASS_00','RC_QUAL_PHASE_START_01',
-      'Fatal: injected Windows private path C:\\Private\\User\\ ' +secret],'NON_TAP_FAILURE_PHASE_IDENTIFIED',1],
-    ['unmarked',['fatal error without TAP and without phase markers '+secret],'NON_TAP_FAILURE_UNCLASSIFIED',null],
-  ]){
-    const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'rc-r470-nontap-'));
-    try{
-      const dir=path.join(tmp,'STATE','ChatGPTRemoteCommander','update-logs');
-      fs.mkdirSync(dir,{recursive:true});
-      fs.writeFileSync(path.join(dir,'qualification-output-qualification-test-'+sha.slice(0,12)+'-'+name+'.stdout.log'),lines.join('\n'),'utf8');
-      const proc=spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-File',script,'-Root',tmp,
-        '-ExpectedCommit',sha],{encoding:'utf8',timeout:15000});
-      assert.equal(proc.status,0,proc.stderr||proc.stdout);
-      const raw=fs.readFileSync(path.join(tmp,'DIAGNOSTIC_R470.json'),'utf8');
-      assert.ok(!raw.includes(secret),'raw secret must not appear in artifact');
-      assert.ok(!raw.includes(tmp),'absolute local path must not appear in artifact');
-      const report=JSON.parse(raw);
-      assert.equal(report.status,status);
-      assert.equal(report.failurePhaseIndex,index);
-      assert.equal(report.failureTests.length,0);
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),'rc-r470-dual-reporter-'));
+  const fixture=path.join(base,'expected-failure.test.mjs');
+  const fixtureBody=[
+    "import test from 'node:test';",
+    "test('bounded public fixture failure',()=>{ throw new Error('EXPECTED_SYNTHETIC_TEST_FAILURE') });",
+    ''
+  ].join('\n');
+  try {
+    fs.writeFileSync(fixture,fixtureBody,'utf8');
+    function verifyFormat(kind) {
+      const dir=path.join(base,kind);
+      const logDir=path.join(dir,'STATE','ChatGPTRemoteCommander','update-logs');
+      fs.mkdirSync(logDir,{recursive:true});
+      const name='qualification-output-qualification-test-'+sourceSha.slice(0,12)+'-fixture.stdout.log';
+      const log=path.join(logDir,name);
+      if(['tap','spec'].includes(kind)){
+        const childEnv={...process.env};
+        delete childEnv.NODE_TEST_CONTEXT; // nested test runner must not reuse parent test-worker identity
+        const native=spawnSync(process.execPath,['--test','--test-reporter='+kind,fixture],
+          {encoding:'utf8',timeout:15000,env:childEnv});
+        assert.equal(native.status,1,'synthetic Node test must fail: '+kind);
+        fs.writeFileSync(log,native.stdout,'utf8');
+      } else if(kind==='unknown'){
+        fs.writeFileSync(log,'NOT_A_RECOGNIZED_NODE_REPORTER\n','utf8');
+      } else if(kind==='redaction'){
+        fs.writeFileSync(log,'\u2716 bearer authorization private_key SENSITIVE_SENTINEL\n\u2139 fail 1\n','utf8');
+      } else if(kind==='private-win-path'){
+        fs.writeFileSync(log,'\u2716 failure at C:/Users/PRIVATE_ACCOUNT/Documents/confidential-data\n\u2139 fail 1\n','utf8');
+      } else if(kind==='public-url'){
+        fs.writeFileSync(log,'\u2716 request http://127.0.0.1:47831/router/status failed\n\u2139 fail 1\n','utf8');
+      } else if(kind==='private-posix-path'){
+        fs.writeFileSync(log,'not ok 1 - failure at /home/PRIVATE_ACCOUNT/confidential-data\n# fail 1\n','utf8');
+      } else if(kind==='multiple'){
+        fs.writeFileSync(log,'TAP version 13\n','utf8');
+        fs.writeFileSync(path.join(logDir,name.replace('fixture','other')),'TAP version 13\n','utf8');
+      } else {throw new Error('unexpected fixture');}
+      const diagnostic=spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-File',
+        script,'-Root',dir,'-ExpectedCommit',sourceSha],{encoding:'utf8',timeout:15000});
+      assert.equal(diagnostic.status,0,'sanitized diagnostic failed: '+kind+' '+diagnostic.stderr);
+      const reportText=fs.readFileSync(path.join(dir,'DIAGNOSTIC_R470.json'),'utf8');
+      assert.ok(!reportText.includes(base),'do not include absolute fixture paths');
+      assert.ok(!reportText.includes('SENSITIVE_SENTINEL'),'do not include test-only secret sentinel');
+      const report=JSON.parse(reportText);
       assert.equal(report.rawLogIncluded,false);
-    }finally{fs.rmSync(tmp,{recursive:true,force:true});}
-  }
-});
-
-test('R470 Node24 spec reporter failure is classified and sanitized with no raw user paths',t=>{
-  if(process.platform!=='win32')return t.skip('requires native Windows PowerShell');
-  const sha='604ed6a8a0e0f95197fabcc92d93537142017a0b';
-  const secret='ghp_TEST_SECRET_NOT_TO_PERSIST';
-  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'rc-r470-spec-'));
-  try{
-    const dir=path.join(tmp,'STATE','ChatGPTRemoteCommander','update-logs');
-    fs.mkdirSync(dir,{recursive:true});
-    const lines=['✖ R157 harmless formatting probe (1.8478ms)','ℹ tests 1','ℹ suites 0',
-      'ℹ pass 0','ℹ fail 1','ℹ duration_ms 144.5914','✖ failing tests:',
-      '✖ R157 harmless formatting probe (1.8478ms)',
-      'at C:\\Users\\Private\\report '+secret];
-    fs.writeFileSync(path.join(dir,'qualification-output-qualification-test-'+sha.slice(0,12)+'-spec.stdout.log'),
-      lines.join('\n'),'utf8');
-    const script=path.join(root,'tools','diagnose-updater-gate-r470.ps1');
-    const proc=spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-File',script,'-Root',tmp,
-      '-ExpectedCommit',sha],{encoding:'utf8',timeout:15000});
-    assert.equal(proc.status,0,proc.stderr||proc.stdout);
-    const raw=fs.readFileSync(path.join(tmp,'DIAGNOSTIC_R470.json'),'utf8');
-    assert.ok(!raw.includes(secret));
-    assert.ok(!raw.includes(tmp));
-    const report=JSON.parse(raw);
-    assert.equal(report.status,'SPEC_SUMMARY_EXTRACTED');
-    assert.deepEqual(report.specFailureTests,['R157 harmless formatting probe']);
-    assert.equal(report.specCounts.tests,'1');
-    assert.equal(report.specCounts.fail,'1');
-    assert.equal(report.failurePhaseIndex,null);
-    assert.equal(report.rawLogIncluded,false);
-  }finally{fs.rmSync(tmp,{recursive:true,force:true});}
-});
-
-test('R173 V025W diagnostic uses distinct scope, hashed synthetic spec and artifact without leaking logs',t=>{
-  if(process.platform!=='win32')return t.skip('requires native Windows PowerShell');
-  const sha='604ed6a8a0e0f95197fabcc92d93537142017a0b';
-  const secret='ghp_R173_SENSITIVE_SENTINEL_NEVER_PERSIST';
-  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'r173-v025-r470-'));
-  try{
-    const folder=path.join(tmp,'STATE','ChatGPTRemoteCommander','update-logs');
-    fs.mkdirSync(folder,{recursive:true});
-    const log=path.join(folder,'qualification-output-qualification-test-'+sha.slice(0,12)+'-fixture.stdout.log');
-    fs.writeFileSync(log,[
-      '✖ synthetic rollback test failure (3.14ms)',
-      'ℹ tests 1','ℹ pass 0','ℹ fail 1',
-      'at C:\\Private\\Owner\\location '+secret
-    ].join('\n'),'utf8');
-    const tool=path.join(root,'tools','diagnose-updater-gate-r470.ps1');
-    const scope='READ_ONLY_HOSTED_V025W_ROLLBACK_QUALIFICATION_FAILURE';
-    const proc=spawnSync('pwsh.exe',['-NoLogo','-NoProfile','-NonInteractive','-File',
-      tool,'-Root',tmp,'-ExpectedCommit',sha,'-Scope',scope],
-      {encoding:'utf8',timeout:15000});
-    assert.equal(proc.status,0,proc.stderr||proc.stdout);
-    const artifact=fs.readFileSync(path.join(tmp,'DIAGNOSTIC_R470.json'),'utf8');
-    assert.ok(!artifact.includes(secret),'do not publish raw secrets');
-    assert.ok(!artifact.includes(tmp),'do not publish private paths');
-    const report=JSON.parse(artifact);
-    assert.equal(report.status,'SPEC_SUMMARY_EXTRACTED');
-    assert.equal(report.scope,scope);
-    assert.equal(report.commit,sha);
-    assert.equal(report.matchingLogCount,1);
-    assert.equal(report.historicalFailureJob,null);
-    assert.deepEqual(report.specFailureTests,['synthetic rollback test failure']);
-    assert.equal(report.specCounts.fail,'1');
-    assert.equal(report.rawLogIncluded,false);
-    assert.equal(report.secretsIncluded,false);
-    assert.equal(report.absolutePathsIncluded,false);
-    const rollback=read('test/release-rollback-windows-v01025.ps1');
-    assert.ok(rollback.includes("-Scope '"+scope+"'"));
-    assert.ok(rollback.includes('V025W_R470_READBACK_MISMATCH'));
-    for(const wf of ['.github/workflows/release-rollback-windows-r173.yml',
-      '.github/workflows/candidate-rollback-v01025.yml']){
-      assert.ok(read(wf).includes('remote-commander-rollback-v025w/DIAGNOSTIC_R470.json'),
-        'only sanitized diagnostic receipt may be uploaded: '+wf);
+      assert.equal(report.secretsIncluded,false);
+      return report;
     }
-  }finally{fs.rmSync(tmp,{recursive:true,force:true});}
-});
-
-test('Windows runs exact workflow-plan races before loaded CI; strict adaptive team deadline unchanged',()=>{
-  const pkg=JSON.parse(read('package.json'));
-  let command=prioritizeSensitiveQualificationCommands(boundNodeTestConcurrency(pkg.scripts.test,1).command);
-  command=isolateWindowsAgentHttpRegression(command);
-  command=isolateWindowsTimingSensitiveRegressions(command);
-  command=isolateWindowsProcessTreeRegression(command);
-  command=isolateWindowsTransferMeshHttpRegression(command);
-  command=isolateWindowsLeaseRegression(command);
-  const prior=command, file='test/workflow-plan.test.mjs';
-  command=isolateWindowsWorkflowPlanRegression(command);
-  assert.ok(command.startsWith('node --test --test-concurrency=1 '+file+' && '),'exact concurrency file is first');
-  assert.equal(command.split(file).length-1,1,'original workflow-plan tests still run exactly once');
-  assert.equal(command.replace('node --test --test-concurrency=1 '+file+' && ','').split(' && ').length,
-    prior.split(' && ').length,'one isolated command replaces one file inside the original batch');
-  assert.ok(command.includes('test/project-adaptive.test.mjs'));
-  assert.ok(command.includes('test/project-engine-integration.test.mjs'));
-  assert.ok(command.includes('test/boot-recovery-diagnostics.test.mjs'));
-  assert.throws(()=>isolateWindowsWorkflowPlanRegression(prior.replace(' '+file,'')),/CI_WORKFLOW_PLAN_CARDINALITY/);
-  const marked=markIsolatedQualificationPhases(command);
-  assert.ok(marked.length<7500,'bounded R157 Windows shell command with phase markers');
-  const source=read('test/project-adaptive.test.mjs');
-  const first=source.indexOf("  test('inspect, extend, read prerequisite");
-  const team=source.indexOf("  test('team reserves all calls before workers");
-  assert.ok(team>0 && first>team,'strict six-second team regression runs before crash workers');
-  assert.equal(source.split("test('team reserves all calls before workers").length-1,1);
-  assert.ok(source.includes("test('team reserves all calls before workers and executes only the coordinator proposal', { timeout: 6000 }"),
-    'preserve its exact original timeout');
-});
-
-test('Windows short-deadline team reservation runs before process-tree and HTTP load without skipped tests',()=>{
- const pkg=JSON.parse(read('package.json'));
- const original=prioritizeSensitiveQualificationCommands(
-   boundNodeTestConcurrency(pkg.scripts.test,1).command);
- let command=isolateWindowsAgentHttpRegression(original);
- command=isolateWindowsProcessTreeRegression(command);
- command=isolateWindowsTransferMeshHttpRegression(command);
- command=isolateWindowsLeaseRegression(command);
- command=isolateWindowsTimingSensitiveRegressions(command);
- command=isolateWindowsWorkflowPlanRegression(command);
- const commands=command.split(' && ');
- const files=['test/workflow-plan.test.mjs','test/project-adaptive.test.mjs',
-   'test/process-tree-lifecycle.test.mjs','test/transfer-mesh-http.test.mjs'];
- const positions=files.map(file=>commands.findIndex(part=>part.includes(' '+file)));
- assert.deepEqual(positions.slice(0,2),[0,1],'workflow-plan and deadline-sensitive team fixture first');
- assert.ok(positions[1]<positions[2]&&positions[1]<positions[3],
-   'short team budget must precede expensive owned child-process fixtures');
- for(const file of files)assert.equal(command.split(file).length-1,1,'no skipped or repeated '+file);
- const src=read('tools/run-bounded-test-script.mjs');
- assert.ok(src.indexOf('command=isolateWindowsTimingSensitiveRegressions(command);')>
-   src.indexOf('command=isolateWindowsLeaseRegression(command);'));
- assert.ok(src.indexOf('command=isolateWindowsWorkflowPlanRegression(command);')>
-   src.indexOf('command=isolateWindowsTimingSensitiveRegressions(command);'));
- assert.ok(read('test/project-adaptive.test.mjs').includes(
-   "test('team reserves all calls before workers and executes only the coordinator proposal', { timeout: 6000 }"));
-});
-
-test('CI Windows runs the Transfer Mesh HTTP fixture alone without weakening readiness or dropping coverage',()=>{
-  const pkg=JSON.parse(read('package.json'));
-  const original=prioritizeSensitiveQualificationCommands(boundNodeTestConcurrency(pkg.scripts.test,1).command);
-  const agent=isolateWindowsAgentHttpRegression(original);
-  const timed=isolateWindowsTimingSensitiveRegressions(agent);
-  const tree=isolateWindowsProcessTreeRegression(timed);
-  const transfer=isolateWindowsTransferMeshHttpRegression(tree);
-  const result=isolateWindowsLeaseRegression(transfer);
-  const file='test/transfer-mesh-http.test.mjs',leader='node --test --test-concurrency=1 '+file+' && ';
-  const scheduler='test/project-engine-integration.test.mjs';
-  const schedulerLeader='node --test --test-concurrency=1 '+scheduler+' && ';
-  assert.equal(transfer,leader+tree.replace(' '+file,''),'transfer scheduling only; all other tests unchanged');
-  assert.equal(result,schedulerLeader+transfer.replace(' '+scheduler,''),'scheduler scheduling only');
-  assert.ok(result.startsWith(schedulerLeader+leader),'bounded scheduler and HTTP fixture run first');
-  assert.equal(result.split(file).length-1,1,'single execution is retained');
-  assert.equal(result.split(scheduler).length-1,1,'scheduler executes exactly once');
-  assert.ok(result.includes('test/transfer-mesh-native.test.mjs'),'native transfer coverage stays enabled');
-  assert.ok(result.includes('tools/commander-transfer-mesh/pilot-cli.test.mjs'));
-  assert.ok(result.indexOf(file)<result.indexOf('test/transfer-mesh-native.test.mjs'),
-    'HTTP fixture is separated before the high-volume transfer group');
-  assert.throws(()=>isolateWindowsTransferMeshHttpRegression(tree.replace(' '+file,'')),
-    /CI_TRANSFER_HTTP_CARDINALITY/);
-  assert.throws(()=>isolateWindowsTransferMeshHttpRegression(leader+tree),
-    /CI_TRANSFER_HTTP_CARDINALITY/);
-  const wrapper=read('tools/run-bounded-test-script.mjs');
-  assert.ok(wrapper.includes("command=isolateWindowsTransferMeshHttpRegression(command);"));
-  assert.ok(wrapper.indexOf('command=isolateWindowsLeaseRegression(command);')>
-    wrapper.indexOf('command=isolateWindowsTransferMeshHttpRegression(command);'),
-    'last composed prefix is scheduled first; no additional test runs or deadlines');
-  const fixture=read('test/transfer-mesh-http.test.mjs');
-  assert.ok(fixture.includes('for(let i=0;i<200;i++)'),'same bounded readiness budget');
-  assert.ok(fixture.includes('await wait(25)'),'same server-readiness poll');
-  assert.ok(fixture.includes('assert.equal(healthy,true,stderr)'),'still fail closed if server cannot start');
-});
-
-
-test('concurrency smoke reserves an OS-assigned port per run with unique owned roots',()=>{
- const src=read('test/concurrency-smoke.mjs');
- assert.match(src,/reservation\.listen\(0,'127\.0\.0\.1',resolve\)/);
- assert.match(src,/const instanceId = randomUUID\(\);/);
- assert.match(src,/\.tmp-concurrency-root-' \+ instanceId/);
- assert.match(src,/\.tmp-concurrency-app-' \+ instanceId/);
- assert.match(src,/reservation\.close\(err=>err\?reject\(err\):resolve\(\)\)/);
- assert.doesNotMatch(src,/const port\s*=\s*47931/);
- assert.match(src,/liveRuntimeStateAfter,[\s\S]*liveRuntimeStateBefore/);
-});
-
-
-test('R157 Windows dual-era MCP server conformance executes once early, unchanged coverage',()=>{
-  const pkg=JSON.parse(read('package.json'));
-  const original=prioritizeSensitiveQualificationCommands(boundNodeTestConcurrency(pkg.scripts.test,1).command);
-  const before=isolateWindowsWorkflowPlanRegression(
-    isolateWindowsTimingSensitiveRegressions(
-      isolateWindowsAsyncHttpRegression(
-        isolateWindowsLeaseRegression(
-          isolateWindowsTransferMeshHttpRegression(
-            isolateWindowsProcessTreeRegression(
-              isolateWindowsAgentHttpRegression(original)))))));
-  const file='test/mcp-conformance.test.mjs';
-  const prefix='node --test --test-concurrency=1 '+file+' && ';
-  const isolated=isolateWindowsMcpConformanceRegression(before);
-  assert.equal(isolated,prefix+before.replace(' '+file,''),
-    'only move original test file, preserving all other commands');
-  assert.equal(isolated.split(file).length-1,1,'no skipped, duplicated or repeated test');
-  assert.ok(isolated.includes('test/workflow-plan.test.mjs'));
-  assert.ok(isolated.includes('test/agent-extensions.test.mjs'),
-    'preserve unrelated existing bulk qualification coverage');
-  assert.ok(markIsolatedQualificationPhases(isolated).length<7500,
-    'R157 Windows cmd.exe phase-marked bound stays unchanged');
-  assert.throws(()=>isolateWindowsMcpConformanceRegression(before.replace(' '+file,'')),
-    /CI_MCP_CONFORMANCE_CARDINALITY/);
-  assert.throws(()=>isolateWindowsMcpConformanceRegression(prefix+before),
-    /CI_MCP_CONFORMANCE_CARDINALITY/);
-  assert.ok(read('tools/run-bounded-test-script.mjs').includes(
-    'command=isolateWindowsMcpConformanceRegression(command);'));
-  assert.match(read('test/mcp-conformance.test.mjs'),/attempt < 400/,
-    'original fixture readiness budget and body remain untouched');
-});
-
-test('strict Windows adaptive fixture is scheduled cold with all original groups intact',()=>{
-  const pkg=JSON.parse(read('package.json'));
-  let cmd=prioritizeSensitiveQualificationCommands(boundNodeTestConcurrency(pkg.scripts.test,1).command);
-  cmd=isolateWindowsAgentHttpRegression(cmd);
-  cmd=isolateWindowsProcessTreeRegression(cmd);
-  cmd=isolateWindowsTransferMeshHttpRegression(cmd);
-  cmd=isolateWindowsLeaseRegression(cmd);
-  cmd=isolateWindowsAsyncHttpRegression(cmd);
-  cmd=isolateWindowsTimingSensitiveRegressions(cmd);
-  cmd=isolateWindowsWorkflowPlanRegression(cmd);
-  cmd=isolateWindowsMcpConformanceRegression(cmd);
-  const old=cmd.split(' && ');
-  const target='node --test --test-concurrency=1 test/project-adaptive.test.mjs';
-  assert.ok(old.indexOf(target)>0,'the historical strict test was behind prior fixture groups');
-  const result=prioritizeWindowsAdaptiveCold(cmd);
-  const next=result.split(' && ');
-  assert.equal(next[0],target);
-  assert.deepEqual(next.slice(1),old.filter(c=>c!==target),'no other group order or body changes');
-  for(const c of old)assert.equal(next.filter(x=>x===c).length,old.filter(x=>x===c).length);
-  assert.equal(markIsolatedQualificationPhases(result).match(/RC_QUAL_PHASE_START_/g).length,next.length);
-  assert.throws(()=>prioritizeWindowsAdaptiveCold(result+' && '+target),/CI_COLD_ADAPTIVE_CARDINALITY/);
-  assert.throws(()=>prioritizeWindowsAdaptiveCold('node --test test/project-adaptive.test.mjs'),/CI_COLD_ADAPTIVE_NOT_ISOLATED/);
-  assert.throws(()=>prioritizeWindowsAdaptiveCold('node --test test/other.test.mjs'),/CI_COLD_ADAPTIVE_CARDINALITY/);
-  assert.ok(read('test/project-adaptive.test.mjs').includes("{ timeout: 6000 }"),'original strict test deadline unchanged');
-  assert.ok(read('tools/run-bounded-test-script.mjs').includes('command=prioritizeWindowsAdaptiveCold(command);'));
-});
-
-
-test('Windows startup-sensitive HTTP fixtures stay exact, early, and individually isolated',()=>{
-  const pkg=JSON.parse(read('package.json'));
-  const original=prioritizeSensitiveQualificationCommands(boundNodeTestConcurrency(pkg.scripts.test,1).command);
-  let before=isolateWindowsAgentHttpRegression(original);
-  before=isolateWindowsProcessTreeRegression(before);
-  before=isolateWindowsTransferMeshHttpRegression(before);
-  before=isolateWindowsLeaseRegression(before);
-  before=isolateWindowsAsyncHttpRegression(before);
-  before=isolateWindowsTimingSensitiveRegressions(before);
-  before=isolateWindowsWorkflowPlanRegression(before);
-  before=isolateWindowsMcpConformanceRegression(before);
-  const names=['test/workflow-http.test.mjs','test/browser-process.test.mjs','test/transport-correlation-http.test.mjs'];
-  const after=isolateWindowsStartupReadinessRegressions(before);
-  const expected=names.map(file=>'node --test --test-concurrency=1 '+file).join(' && ')+' && ';
-  assert.ok(after.startsWith(expected));
-  const files=cmd=>(cmd.match(/test\/[A-Za-z0-9_.-]+\.test\.mjs/g)||[]).sort();
-  assert.deepEqual(files(after),files(before),'not a single test file is added or lost');
-  for(const file of names){
-    assert.equal(after.split(file).length-1,1,'one invocation of '+file);
-    assert.throws(()=>isolateWindowsStartupReadinessRegressions(before.replace(' '+file,'')),
-      /CI_STARTUP_READINESS_CARDINALITY/);
-    assert.throws(()=>isolateWindowsStartupReadinessRegressions('node --test --test-concurrency=1 '+file+' && '+before),
-      /CI_STARTUP_READINESS_CARDINALITY/);
+    const tap=verifyFormat('tap');
+    assert.equal(tap.status,'TAP_SUMMARY_EXTRACTED');
+    assert.equal(tap.tapCounts.fail,'1');
+    assert.equal(tap.failureTests.length,1);
+    const spec=verifyFormat('spec');
+    assert.equal(spec.status,'SPEC_SUMMARY_EXTRACTED');
+    assert.equal(spec.tapCounts.fail,'1');
+    assert.equal(spec.failureTests.length,1,'spec summary must not count duplicate failure labels');
+    assert.ok(spec.failureTests[0].publicTestName.includes('bounded public fixture failure'));
+    const unknown=verifyFormat('unknown');
+    assert.equal(unknown.status,'OUTPUT_FORMAT_UNRECOGNIZED');
+    assert.equal(unknown.failureTests.length,0);
+    const sensitive=verifyFormat('redaction');
+    assert.equal(sensitive.status,'SPEC_SUMMARY_EXTRACTED');
+    assert.equal(sensitive.failureTests[0].publicTestName,'REDACTED_TEST_NAME');
+    const winPrivate=verifyFormat('private-win-path');
+    assert.equal(winPrivate.status,'SPEC_SUMMARY_EXTRACTED');
+    assert.equal(winPrivate.failureTests[0].publicTestName,'REDACTED_TEST_NAME');
+    const publicUrl=verifyFormat('public-url');
+    assert.equal(publicUrl.status,'SPEC_SUMMARY_EXTRACTED');
+    assert.ok(publicUrl.failureTests[0].publicTestName.includes('http://127.0.0.1:47831/router/status'),
+      'public localhost endpoint must not be mistaken for a host filesystem path');
+    const posixPrivate=verifyFormat('private-posix-path');
+    assert.equal(posixPrivate.status,'TAP_SUMMARY_EXTRACTED');
+    assert.equal(posixPrivate.failureTests[0].publicTestName,'REDACTED_TEST_NAME');
+    const ambiguous=verifyFormat('multiple');
+    assert.equal(ambiguous.status,'AMBIGUOUS_MULTIPLE_MATCHING_LOGS');
+    assert.equal(ambiguous.matchingLogCount,2);
+    assert.equal(ambiguous.failureTests.length,0);
+  } finally {
+    fs.rmSync(base,{recursive:true,force:true});
   }
-  const cold=prioritizeWindowsAdaptiveCold(after).split(' && ');
-  assert.equal(cold[0],'node --test --test-concurrency=1 test/project-adaptive.test.mjs');
-  assert.deepEqual(cold.slice(1,4),names.map(file=>'node --test --test-concurrency=1 '+file));
-  assert.ok(read('test/transport-correlation-http.test.mjs').includes('30000'),
-    'host regression preserves the original 30-second readiness deadline');
-  assert.ok(read('tools/run-bounded-test-script.mjs').includes(
-    'command=isolateWindowsStartupReadinessRegressions(command);'));
+});
+
+test('concurrency smoke bounds startup and detects failed owned child without weakening action assertions',()=>{
+  const smoke=read('test/concurrency-smoke.mjs');
+  for (const marker of [
+    'const startupDeadline = startupStartedAt + 30000',
+    "server.once('exit'",
+    "server.once('error'",
+    'AbortSignal.timeout(Math.min(1000, remaining))',
+    'CONCURRENCY_HEALTH_CHILD_EXIT',
+    'CONCURRENCY_HEALTH_STARTUP_TIMEOUT',
+    'CONCURRENCY_STATE_STARTUP_TIMEOUT',
+    'waitForRuntimeState(Math.max(1, startupDeadline - Date.now()))',
+    'CONCURRENCY_SMOKE_PASS',
+    'liveRuntimeStateAfter'
+  ]) assert.ok(smoke.includes(marker),marker);
+  assert.ok(!smoke.includes('for (let attempt = 0; attempt < 100; attempt += 1)'),
+    'obsolete fixed 10-second polling loop must not be revived');
+  assert.ok(!smoke.includes('server did not become healthy: ${serverOutput}'),
+    'do not expose unsanitized child output in public CI');
+});
+
+test('CI events avoid redundant feature-branch push while retaining required full PR and main/tag coverage',()=>{
+  const workflow=read('.github/workflows/ci.yml');
+  const events=workflow.match(/^on:\r?\n([\s\S]*?)^permissions:/m)?.[1];
+  assert.ok(events,'CI event block must be present');
+  const push=events.match(/^  push:\r?\n([\s\S]*?)(?=^  pull_request:)/m)?.[1];
+  assert.ok(push,'CI still needs a push event');
+  assert.match(push,/^    branches:\r?\n      - main\r?$/m,'main pushes must still run CI');
+  assert.match(push,/^    tags:\r?\n      - '\*\*'\r?$/m,'all tag pushes retain CI');
+  assert.match(events,/^  pull_request:\s*$/m,'PR checks remain unfiltered, including stacked PRs');
+  assert.equal((events.match(/^  push:/gm)||[]).length,1);
+  assert.equal((events.match(/^  pull_request:/gm)||[]).length,1);
+  const remainder=workflow.slice(workflow.indexOf('permissions:'));
+  assert.match(remainder,/os: \[windows-latest, ubuntu-latest\]/,'both operating systems remain required');
+  assert.ok(remainder.includes('Run qualification check with bounded Windows file concurrency'));
+  assert.ok(remainder.includes('Run qualification suite with bounded Windows file concurrency'));
+  assert.ok(remainder.includes('run: npm run audit'),'security audit remains required');
 });

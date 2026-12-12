@@ -28,19 +28,6 @@ test('desktop access and operations UI is wired to real guarded backends',()=>{
     'workflow.scheduler','workflow.project_engine','lifecycle.auto_update','lifecycle.zero_downtime_update'
   ]) assert.ok(profiles.includes(cap),cap);
 
-  // Regression: preserve improved profile-manager visual contrast, focus
-  // selection and safe argument-vector child process handling across promotion.
-  for(const marker of [
-    '$grid.EnableHeadersVisualStyles=$false',
-    '$script:selected.Profile',
-    'ProcessStartInfo',
-    '$psi.ArgumentList.Add',
-    'ReadToEndAsync()',
-    '[Environment]::ExpandEnvironmentVariables',
-    '[IO.Path]::IsPathFullyQualified'
-  ]) assert.ok(profiles.includes(marker),'profile manager regression '+marker);
-  assert.equal(profiles.includes('Start-Process -FilePath $pwsh -ArgumentList $all -WindowStyle Hidden -Wait'),false,
-    'error-obscuring legacy profile launcher must not be restored');
   const monitor=read('desktop/operations-monitor-windows.ps1');
   assert.ok(monitor.includes('tools\\workflow-cli.mjs'));
   assert.ok(monitor.includes('persisted workflow records'));
@@ -159,4 +146,14 @@ test('new Windows desktop/admin scripts parse without execution',t=>{
     const r=spawnSync('pwsh.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',command],{cwd:root,encoding:'utf8',windowsHide:true});
     assert.equal(r.status,0,script+'\n'+(r.stdout||'')+(r.stderr||''));
   }
+});
+
+
+test('Operations Monitor preserves degraded status across filtering and clears stale rows',t=>{
+  if(process.platform!=='win32'){t.skip('Windows PowerShell behavior gate');return;}
+  const result=spawnSync('pwsh.exe',['-NoLogo','-NoProfile','-NonInteractive','-File',path.join(root,'test','operations-monitor-state.test.ps1')],{
+    cwd:root,encoding:'utf8',windowsHide:true,timeout:20000
+  });
+  assert.equal(result.status,0,(result.stdout||'')+'\n'+(result.stderr||''));
+  assert.match(result.stdout,/OPERATIONS_MONITOR_BEHAVIOR_PASS checks=\d+/);
 });

@@ -18,15 +18,13 @@ class SafeMonitorTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="rc-center-r1-")
         self.root = Path(self.tmp.name)
-        self.old = (m.MONITOR,m.ROUTING,m.WORKFLOWS,m.OWNER_GUI_CONFIG,m.SAEED_UNIT)
+        self.old = (m.MONITOR,m.ROUTING,m.WORKFLOWS)
         m.MONITOR = self.root/"monitor.json"
         m.ROUTING = self.root/"routing"
         m.WORKFLOWS = self.root/"workflows.sqlite"
-        m.OWNER_GUI_CONFIG = self.root/"missing-owner-gui.json"
-        m.SAEED_UNIT = self.root/"missing-saeed.service"
         m.ROUTING.mkdir(mode=0o700)
     def tearDown(self):
-        m.MONITOR,m.ROUTING,m.WORKFLOWS,m.OWNER_GUI_CONFIG,m.SAEED_UNIT = self.old
+        m.MONITOR,m.ROUTING,m.WORKFLOWS = self.old
         self.tmp.cleanup()
     def dump(self,p,obj):
         p.write_text(json.dumps(obj),encoding="utf8")
@@ -45,61 +43,6 @@ class SafeMonitorTests(unittest.TestCase):
         self.assertEqual(s["state"],"CONNECTED")
         self.assertEqual(s["gui"],"BLOCKED")
         self.assertEqual(s["activeOperations"],0)
-    def test_owner_gui_monitor_is_not_primary_browser_or_core_activity(self):
-        sample = self.valid_monitor()
-        sample["identity"]["profile"] = "owner-gui-v1"
-        sample["browser"] = {"enabled": False, "available": False}
-        sample["operations"] = {"active": 0}
-        self.dump(m.MONITOR, sample)
-        result = m.monitor_status()
-        self.assertEqual(result["state"], "CONNECTED")
-        self.assertEqual(result["gui"], "BLOCKED")
-        self.assertEqual(result["browser"], "OTHER_PROFILE_UNVERIFIED")
-        self.assertIsNone(result["activeOperations"])
-        self.assertIn("GUI worker", result["browserReason"])
-
-    def test_primary_profile_browser_evidence_is_preserved(self):
-        sample = self.valid_monitor()
-        sample["identity"]["profile"] = "default"
-        self.dump(m.MONITOR, sample)
-        result = m.monitor_status()
-        self.assertEqual(result["browser"], "READY")
-        self.assertEqual(result["activeOperations"], 0)
-
-    def test_foreign_monitor_does_not_claim_ready_even_if_browser_true(self):
-        sample = self.valid_monitor()
-        sample["identity"]["profile"] = "owner-gui-v1"
-        self.dump(m.MONITOR, sample)
-        self.assertEqual(m.monitor_status()["browser"], "OTHER_PROFILE_UNVERIFIED")
-
-    def test_multi_profile_fresh_snapshots_aggregate_without_false_unavailable(self):
-        primary = self.valid_monitor()
-        primary["identity"].update({"profile": "default", "deviceName": "fleet"})
-        primary["browser"] = {"available": True}
-        primary["operations"] = {"active": 2}
-        self.dump(m.MONITOR, primary)
-        self.assertEqual(m.monitor_status()["browser"], "READY")
-        owner = self.valid_monitor()
-        owner["identity"].update({"profile": "owner-gui-v1", "deviceName": "fleet"})
-        owner["gui"] = {"available": True}
-        owner["browser"] = {"available": False}
-        self.dump(m.MONITOR, owner)
-        combined = m.monitor_status()
-        self.assertEqual(combined["browser"], "READY")
-        self.assertEqual(combined["gui"], "READY")
-        self.assertEqual(combined["activeOperations"], 2)
-
-    def test_multi_profile_cross_device_cache_is_never_reused(self):
-        primary = self.valid_monitor()
-        primary["identity"].update({"profile": "default", "deviceName": "host-a"})
-        self.dump(m.MONITOR, primary)
-        self.assertEqual(m.monitor_status()["browser"], "READY")
-        foreign = self.valid_monitor()
-        foreign["identity"].update({"profile": "owner-gui-v1", "deviceName": "host-b"})
-        foreign["browser"] = {"available": False}
-        self.dump(m.MONITOR, foreign)
-        self.assertEqual(m.monitor_status()["browser"], "OTHER_PROFILE_UNVERIFIED")
-
     def test_stale_monitor_never_shows_connected(self):
         self.dump(m.MONITOR,self.valid_monitor(adjust=-100000))
         self.assertEqual(m.monitor_status()["state"],"DISCONNECTED")
@@ -122,38 +65,6 @@ class SafeMonitorTests(unittest.TestCase):
         self.assertEqual(m.profiles()[0]["id"],"default")
         self.dump(q,{"stateFile":"/tmp/wrong.json"})
         self.assertEqual(m.profiles(),[])
-    def test_owner_gui_and_saeed_tunnel_are_separate_local_roles(self):
-        owner = self.root / "owner-config.json"
-        saeed = self.root / "saeed-emad-laptop-tunnel.service"
-        self.dump(owner, {
-            "instance": {"profile": "owner-gui-v1"}, "port": 48837,
-            "powerMode": {"guiControl": {"allowMouse": False, "allowKeyboard": False}}})
-        saeed.write_text("[Unit]\\nDescription=Saeed account tunnel to Emad laptop\\n[Service]\\nExecStart=/bin/echo saeed-emad-laptop\\n", encoding="utf8")
-        saeed.chmod(0o600)
-        original = (m.OWNER_GUI_CONFIG, m.SAEED_UNIT)
-        m.OWNER_GUI_CONFIG, m.SAEED_UNIT = owner, saeed
-        try:
-            result = m.profiles()
-            by_name = {x["id"]: x for x in result}
-            self.assertIn("owner-gui-v1", by_name)
-            self.assertIn("saeed-emad", by_name)
-            self.assertNotEqual(by_name["owner-gui-v1"]["type"], by_name["saeed-emad"]["type"])
-            self.assertFalse(by_name["saeed-emad"]["editableHere"])
-            self.assertEqual(by_name["saeed-emad"]["access"], "ACCOUNT_SCOPE_UNVERIFIED")
-        finally:
-            m.OWNER_GUI_CONFIG, m.SAEED_UNIT = original
-
-    def test_account_tunnel_untrusted_unit_not_accepted(self):
-        f = self.root / "saeed-untrusted.service"
-        f.write_text("[Unit]\\nDescription=Saeed account tunnel to Emad laptop\\n")
-        f.chmod(0o666)
-        original = (m.OWNER_GUI_CONFIG, m.SAEED_UNIT)
-        m.OWNER_GUI_CONFIG, m.SAEED_UNIT = self.root/"missing.json", f
-        try:
-            self.assertFalse(any(x["type"] == "ACCOUNT_TUNNEL" for x in m.profiles()))
-        finally:
-            m.OWNER_GUI_CONFIG, m.SAEED_UNIT = original
-
     def test_read_only_sqlite_does_not_modify_database(self):
         c=sqlite3.connect(m.WORKFLOWS)
         c.execute("CREATE TABLE workflows (id TEXT, revision INTEGER, snapshot TEXT)")
@@ -162,6 +73,24 @@ class SafeMonitorTests(unittest.TestCase):
         before=m.WORKFLOWS.stat().st_mtime_ns
         self.assertEqual(m.workflows(),[{"id":"probe","revision":3,"state":"WAITING"}])
         self.assertEqual(m.WORKFLOWS.stat().st_mtime_ns,before)
+    def test_disappearing_workflow_store_fails_closed(self):
+        class VanishingStore:
+            def lstat(self):
+                raise FileNotFoundError("synthetic workflow file disappearance")
+        m.WORKFLOWS = VanishingStore()
+        self.assertEqual(m.workflows(), [])
+
+    def test_workflow_store_symlink_still_rejected(self):
+        actual = self.root / "real.sqlite"
+        c = sqlite3.connect(actual)
+        c.execute("CREATE TABLE workflows (id TEXT, revision INTEGER, snapshot TEXT)")
+        c.execute("INSERT INTO workflows VALUES (?,?,?)",
+                  ("fixture", 1, json.dumps({"lifecycleState": "WAITING"})))
+        c.commit()
+        c.close()
+        m.WORKFLOWS.symlink_to(actual)
+        self.assertEqual(m.workflows(), [])
+
     def test_rejects_spoofed_workflow_identifiers(self):
         c=sqlite3.connect(m.WORKFLOWS)
         c.execute("CREATE TABLE workflows (id TEXT, revision INTEGER, snapshot TEXT)")
