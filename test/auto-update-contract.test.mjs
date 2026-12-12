@@ -1193,7 +1193,8 @@ test('R157 org source routing is exact and isolated to NoPromote hosted CI',()=>
  const workflow=read('.github/workflows/windows-updater-e2e-r157.yml');
  const approved='https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git';
  assert.match(script,/R157_NOPROMOTE_SOURCE_ORIGIN_DENIED/);
- assert.match(script,/\$NoPromote -and \$SourceRef -ceq \$ExpectedCommit/);
+ assert.match(script,/\$SourceRef -ceq \$ExpectedCommit/);
+ assert.match(script,/\(\$NoPromote -or \$EphemeralRollbackQa\)/);
  assert.ok(script.includes("$env:GITHUB_REPOSITORY -ceq 'TandemVector-Labs/ChatGPTRemoteCommander-legacy'"));
  assert.ok(script.includes("$ciSource -ceq $approved"));
  assert.ok(workflow.includes('REMOTE_COMMANDER_REPO_URL: '+approved));
@@ -1234,6 +1235,47 @@ test('R157 source override rejects untrusted, non-CI, normal-updater contexts wi
    const canonical=fs.realpathSync(temp);
    assert.equal(path.dirname(canonical),fs.realpathSync(os.tmpdir()));
    assert.match(path.basename(canonical),/^rc-r157-origin-/);
+   fs.rmSync(canonical,{recursive:true,force:true});
+ }
+});
+
+test('R173 isolated promotion pin is explicit and retains default owner source',()=>{
+ const script=read('auto-update-windows.ps1');
+ const qa=read('test/release-rollback-windows-r173.ps1');
+ assert.match(script,/\[switch\]\$EphemeralRollbackQa/);
+ assert.match(script,/R173_EPHEMERAL_SCOPE_DENIED/);
+ assert.match(script,/R173_SOURCE_ORIGIN_REQUIRED/);
+ assert.match(script,/remote-commander-rollback-r173/);
+ assert.match(script,/\$env:CI -ceq 'true'/);
+ assert.match(script,/\$ciSource -ceq \$approved/);
+ assert.match(qa,/\$env:RC_R173_CANDIDATE_SHA=\$ExpectedCommit/);
+ assert.match(qa,/'-Force','-EphemeralRollbackQa'/);
+ assert.match(qa,/--branch v0\.10\.20 https:\/\/github\.com\/TandemVector-Labs\/ChatGPTRemoteCommander-legacy\.git/);
+ assert.ok(script.includes("$Repo='https://github.com/GOD13emad/ChatGPTRemoteCommander.git'"));
+});
+
+test('R173 explicit CI rollback parameter fails closed outside exact runner sandbox',
+ {skip:process.platform!=='win32'},()=>{
+ const base=fs.mkdtempSync(path.join(os.tmpdir(),'rc-r173-denied-'));
+ try{
+   const sha='a'.repeat(40);
+   const env={...process.env,CI:'false',
+     GITHUB_EVENT_NAME:'pull_request',GITHUB_REPOSITORY:'TandemVector-Labs/ChatGPTRemoteCommander-legacy',
+     RUNNER_TEMP:base,LOCALAPPDATA:path.join(base,'state'),APPDATA:path.join(base,'roaming'),
+     RC_R173_CANDIDATE_SHA:sha,
+     REMOTE_COMMANDER_REPO_URL:'https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git'};
+   const result=spawnSync('pwsh',['-NoProfile','-NonInteractive','-File',path.join(root,'auto-update-windows.ps1'),
+     '-InstallDir',path.join(base,'install'),'-SourceRef',sha,'-ExpectedCommit',sha,
+     '-Force','-EphemeralRollbackQa'],{encoding:'utf8',timeout:12000,env});
+   assert.equal(result.error,undefined,String(result.error));
+   assert.notEqual(result.status,0);
+   assert.match(result.stderr,/R173_EPHEMERAL_SCOPE_DENIED/);
+   assert.ok(!fs.existsSync(path.join(base,'state','ChatGPTRemoteCommander')));
+   assert.ok(!fs.existsSync(path.join(base,'install')));
+ }finally{
+   const canonical=fs.realpathSync(base);
+   assert.equal(path.dirname(canonical),fs.realpathSync(os.tmpdir()));
+   assert.match(path.basename(canonical),/^rc-r173-denied-/);
    fs.rmSync(canonical,{recursive:true,force:true});
  }
 });

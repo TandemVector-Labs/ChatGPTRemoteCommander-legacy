@@ -12,6 +12,7 @@ param(
   [string[]]$TargetProfile = @(),
   [switch]$SelfTest,
   [switch]$NoPromote,
+  [switch]$EphemeralRollbackQa,
   [ValidateRange(5,300)][int]$DrainTimeoutSeconds = 60
 )
 $ErrorActionPreference='Stop'
@@ -25,16 +26,38 @@ foreach($requestedProfile in $TargetProfile){
 $TargetProfile=@($TargetProfile|Select-Object -Unique)
 
 $Repo='https://github.com/GOD13emad/ChatGPTRemoteCommander.git'
-# R157: immutable owner-scoped organization source for isolated NoPromote CI.
-# Never permit arbitrary origins, tags, non-CI invocations or normal updates.
+# R157/R173: accept an exact organization source ONLY under pinned hosted CI
+# boundaries. Normal owner updates retain the original personal Core origin.
 $ciSource=[Environment]::GetEnvironmentVariable('REMOTE_COMMANDER_REPO_URL','Process')
+$approved='https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git'
+$ciRole=($env:GITHUB_REPOSITORY -ceq 'TandemVector-Labs/ChatGPTRemoteCommander-legacy' -and
+         $env:GITHUB_EVENT_NAME -in @('pull_request','workflow_dispatch'))
+$ciSourceSha=($SourceRef -ceq $ExpectedCommit -and
+              $ExpectedCommit -cmatch '^[0-9a-f]{40}$')
+# R173 has actual temporary version switching, not production promotion.
+# It must stay in the exact CI-owned directory, identity and baseline set.
+if($EphemeralRollbackQa){
+  $r173Root=if($env:RUNNER_TEMP){
+    Join-Path ([IO.Path]::GetFullPath($env:RUNNER_TEMP)) 'remote-commander-rollback-r173'
+  }else{''}
+  $r173Paths=($r173Root -and $InstallDir -and $env:LOCALAPPDATA -and $env:APPDATA -and
+    [IO.Path]::GetFullPath($InstallDir) -ceq (Join-Path $r173Root 'INSTALL') -and
+    [IO.Path]::GetFullPath($env:LOCALAPPDATA) -ceq (Join-Path $r173Root 'STATE') -and
+    [IO.Path]::GetFullPath($env:APPDATA) -ceq (Join-Path $r173Root 'ROAMING'))
+  $r173Sha=($env:RC_R173_CANDIDATE_SHA -cmatch '^[0-9a-f]{40}$' -and
+    $SourceRef -cin @($env:RC_R173_CANDIDATE_SHA,
+      '362375c464948be3001b307650c13fc3353ed05b'))
+  if(-not($Force -and -not $NoPromote -and $env:CI -ceq 'true' -and
+          $ciRole -and $ciSourceSha -and $r173Paths -and $r173Sha)){
+    throw 'R173_EPHEMERAL_SCOPE_DENIED'
+  }
+  if([string]::IsNullOrWhiteSpace($ciSource)){
+    throw 'R173_SOURCE_ORIGIN_REQUIRED'
+  }
+}
 if(-not [string]::IsNullOrWhiteSpace($ciSource)){
-  $approved='https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git'
-  if(-not($NoPromote -and $SourceRef -ceq $ExpectedCommit -and
-          $ExpectedCommit -cmatch '^[0-9a-f]{40}$' -and
-          $env:GITHUB_REPOSITORY -ceq 'TandemVector-Labs/ChatGPTRemoteCommander-legacy' -and
-          $env:GITHUB_EVENT_NAME -in @('pull_request','workflow_dispatch') -and
-          $ciSource -ceq $approved)){
+  if(-not($ciRole -and $ciSourceSha -and $ciSource -ceq $approved -and
+          ($NoPromote -or $EphemeralRollbackQa))){
     throw 'R157_NOPROMOTE_SOURCE_ORIGIN_DENIED'
   }
   $Repo=$ciSource
