@@ -111,7 +111,20 @@ function assertTrustedRouterWriteAncestors(dir) {
 function withRouterStateWriteLock(file,action) {
   const dir=path.dirname(file);
   assertTrustedRouterWriteAncestors(dir);
-  if(fs.existsSync(file+'.write-lock')) fail('ROUTER_STATE_WRITE_LOCKED');
+  // Persistent local protocol migration fence. Older Routers use 'wx' on
+  // this exact .write-lock pathname. An owner-private DIRECTORY makes that
+  // old open fail atomically while new/new writers serialize on SQLite.
+  // Never remove the directory automatically; rollback needs owner custody.
+  const legacyFence=file+'.write-lock';
+  try{fs.mkdirSync(legacyFence,{mode:0o700});}
+  catch(error){
+    if(error?.code!=='EEXIST') throw error;
+  }
+  const originalFence=fs.lstatSync(legacyFence);
+  if(!originalFence.isDirectory()||originalFence.isSymbolicLink()
+    ||(process.platform!=='win32'
+      && (originalFence.uid!==process.getuid()||(originalFence.mode&0o077)!==0)))
+    fail('ROUTER_STATE_WRITE_LOCKED');
   const lock=file+'.write-lock.sqlite';
   if(!fs.existsSync(lock)){
     let fd;
@@ -149,6 +162,10 @@ function withRouterStateWriteLock(file,action) {
     // Never unlink/rename the lock name on release, including error paths.
     const current=fs.lstatSync(lock);
     if(!current.isFile()||current.nlink!==1||current.dev!==original.dev||current.ino!==original.ino)
+      fail('ROUTER_STATE_LOCK_TAMPERED');
+    const currentFence=fs.lstatSync(legacyFence);
+    if(!currentFence.isDirectory()||currentFence.dev!==originalFence.dev
+      ||currentFence.ino!==originalFence.ino)
       fail('ROUTER_STATE_LOCK_TAMPERED');
   }
 }

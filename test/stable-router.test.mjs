@@ -308,7 +308,7 @@ test('router pre-existing lock is fail-closed and never removed by a losing writ
    assert.equal(fs.existsSync(file),false);
    fs.unlinkSync(lock);
    writeRouterStateAtomic(file,state);
-   assert.equal(fs.existsSync(lock),false);
+   assert.equal(fs.lstatSync(lock).isDirectory(),true);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
@@ -434,4 +434,49 @@ test('POSIX router retains substituted SQLite lock on teardown',
    assert.equal(fs.lstatSync(moved).isFile(),true);
    assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).generation,2);
  }finally{fs.renameSync=originalRename;fs.rmSync(root,{recursive:true,force:true});}
+});
+
+
+test('Router persistent migration fence denies old exclusive-lock writer mid-CAS',()=>{
+ const root=temp(),file=path.join(root,'state.json'),legacyLock=file+'.write-lock';
+ const state={schema:1,profile:'qa',generation:1,active:{port:41001,version:'qa',commit:'a'.repeat(40),configSha256:'b'.repeat(64)}};
+ const oldWriter=[
+   "const fs=require('node:fs');",
+   "const f=process.argv[1]+'.write-lock';",
+   "try{const fd=fs.openSync(f,'wx',0o600);fs.closeSync(fd);console.log('OLD_PROTOCOL_ADMITTED');process.exitCode=9;}",
+   "catch(error){if(['EEXIST','EISDIR','EPERM','EACCES'].includes(error?.code))console.log('OLD_PROTOCOL_REFUSED');else throw error;}"
+ ].join('\n');
+ const originalRename=fs.renameSync;
+ let invoked=false,old=null;
+ try{
+   writeRouterStateAtomic(file,state);
+   assert.equal(fs.lstatSync(legacyLock).isDirectory(),true);
+   fs.renameSync=function(src,dst){
+     if(!invoked&&dst===file){
+       invoked=true;
+       old=spawnSync(process.execPath,['-e',oldWriter,file],{encoding:'utf8',timeout:5000});
+     }
+     return originalRename.apply(fs,arguments);
+   };
+   writeRouterStateAtomic(file,{...state,generation:2},1);
+   assert.equal(invoked,true);
+   assert.equal(old?.status,0,old?.stderr||'');
+   assert.equal(old?.stdout?.trim(),'OLD_PROTOCOL_REFUSED');
+   assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).generation,2);
+   assert.equal(fs.lstatSync(legacyLock).isDirectory(),true);
+   fs.renameSync=originalRename;
+   writeRouterStateAtomic(file,{...state,generation:3},2);
+   assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).generation,3);
+ }finally{fs.renameSync=originalRename;fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('Router rejects unknown legacy directory fence and never deletes it',()=>{
+ const root=temp(),file=path.join(root,'state.json'),fence=file+'.write-lock';
+ const state={schema:1,profile:'qa',generation:1,active:{port:41001,version:'qa',commit:'a'.repeat(40),configSha256:'b'.repeat(64)}};
+ try{
+   fs.writeFileSync(fence,'ORPHANED_LEGACY_LOCK_SENTINEL',{mode:0o600,flag:'wx'});
+   assert.throws(()=>writeRouterStateAtomic(file,state),/ROUTER_STATE_WRITE_LOCKED/);
+   assert.equal(fs.readFileSync(fence,'utf8'),'ORPHANED_LEGACY_LOCK_SENTINEL');
+   assert.equal(fs.existsSync(file),false);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
