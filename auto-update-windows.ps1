@@ -25,6 +25,20 @@ foreach($requestedProfile in $TargetProfile){
 $TargetProfile=@($TargetProfile|Select-Object -Unique)
 
 $Repo='https://github.com/GOD13emad/ChatGPTRemoteCommander.git'
+# R157: immutable owner-scoped organization source for isolated NoPromote CI.
+# Never permit arbitrary origins, tags, non-CI invocations or normal updates.
+$ciSource=[Environment]::GetEnvironmentVariable('REMOTE_COMMANDER_REPO_URL','Process')
+if(-not [string]::IsNullOrWhiteSpace($ciSource)){
+  $approved='https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git'
+  if(-not($NoPromote -and $SourceRef -ceq $ExpectedCommit -and
+          $ExpectedCommit -cmatch '^[0-9a-f]{40}$' -and
+          $env:GITHUB_REPOSITORY -ceq 'TandemVector-Labs/ChatGPTRemoteCommander-legacy' -and
+          $env:GITHUB_EVENT_NAME -in @('pull_request','workflow_dispatch') -and
+          $ciSource -ceq $approved)){
+    throw 'R157_NOPROMOTE_SOURCE_ORIGIN_DENIED'
+  }
+  $Repo=$ciSource
+}
 $StateRoot=Join-Path $env:LOCALAPPDATA 'ChatGPTRemoteCommander'
 $PauseFile=Join-Path $StateRoot 'maintenance\auto-update-paused.json'
 if(-not $Force -and (Test-Path -LiteralPath $PauseFile -PathType Leaf)){

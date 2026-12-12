@@ -1187,3 +1187,53 @@ test('hardware selftest preserves UTF-8 across streamed chunk boundaries',async 
  assert.equal(result.code,0,result.stderr);
  assert.match(result.stdout,/HARDWARE_SELFTEST_PASS/);
 });
+
+test('R157 org source routing is exact and isolated to NoPromote hosted CI',()=>{
+ const script=read('auto-update-windows.ps1');
+ const workflow=read('.github/workflows/windows-updater-e2e-r157.yml');
+ const approved='https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git';
+ assert.match(script,/R157_NOPROMOTE_SOURCE_ORIGIN_DENIED/);
+ assert.match(script,/\$NoPromote -and \$SourceRef -ceq \$ExpectedCommit/);
+ assert.ok(script.includes("$env:GITHUB_REPOSITORY -ceq 'TandemVector-Labs/ChatGPTRemoteCommander-legacy'"));
+ assert.ok(script.includes("$ciSource -ceq $approved"));
+ assert.ok(workflow.includes('REMOTE_COMMANDER_REPO_URL: '+approved));
+ assert.ok(workflow.includes(' -SourceRef $sha -ExpectedCommit $sha -TargetProfile default -NoPromote'));
+});
+
+test('R157 source override rejects untrusted, non-CI, normal-updater contexts without file mutations',
+ {skip:process.platform!=='win32'},()=>{
+ const temp=fs.mkdtempSync(path.join(os.tmpdir(),'rc-r157-origin-'));
+ try{
+   const sha='a'.repeat(40);
+   const script=path.join(root,'auto-update-windows.ps1');
+   const good='https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git';
+   const cases=[
+     {label:'foreign origin', url:'https://example.invalid/x.git',noPromote:true,repo:'TandemVector-Labs/ChatGPTRemoteCommander-legacy',event:'pull_request',hash:sha},
+     {label:'normal updater',url:good,noPromote:false,repo:'TandemVector-Labs/ChatGPTRemoteCommander-legacy',event:'pull_request',hash:sha},
+     {label:'different GitHub repository',url:good,noPromote:true,repo:'GOD13emad/ChatGPTRemoteCommander',event:'pull_request',hash:sha},
+     {label:'untrusted event',url:good,noPromote:true,repo:'TandemVector-Labs/ChatGPTRemoteCommander-legacy',event:'schedule',hash:sha},
+     {label:'unmatched expected head',url:good,noPromote:true,repo:'TandemVector-Labs/ChatGPTRemoteCommander-legacy',event:'pull_request',hash:'b'.repeat(40)}
+   ];
+   for(const c of cases){
+     const args=['-NoProfile','-NonInteractive','-File',script,
+       '-SourceRef',sha,'-ExpectedCommit',c.hash,
+       '-InstallDir',path.join(temp,'install')];
+     if(c.noPromote) args.push('-NoPromote');
+     const res=spawnSync('pwsh',args,{encoding:'utf8',timeout:12000,
+       env:{...process.env,LOCALAPPDATA:path.join(temp,'state'),
+         APPDATA:path.join(temp,'roaming'),
+         REMOTE_COMMANDER_REPO_URL:c.url,
+         GITHUB_REPOSITORY:c.repo,GITHUB_EVENT_NAME:c.event}});
+     assert.equal(res.error,undefined,c.label+': '+String(res.error));
+     assert.notEqual(res.status,0,c.label);
+     assert.match(res.stderr,/R157_NOPROMOTE_SOURCE_ORIGIN_DENIED/,c.label);
+     assert.equal(fs.existsSync(path.join(temp,'state','ChatGPTRemoteCommander')),false,c.label);
+     assert.equal(fs.existsSync(path.join(temp,'install')),false,c.label);
+   }
+ }finally{
+   const canonical=fs.realpathSync(temp);
+   assert.equal(path.dirname(canonical),fs.realpathSync(os.tmpdir()));
+   assert.match(path.basename(canonical),/^rc-r157-origin-/);
+   fs.rmSync(canonical,{recursive:true,force:true});
+ }
+});
