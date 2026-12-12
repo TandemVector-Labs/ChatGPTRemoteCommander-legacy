@@ -12,6 +12,10 @@ param(
   [string[]]$TargetProfile = @(),
   [switch]$SelfTest,
   [switch]$NoPromote,
+  # Only a pinned, isolated NoPromote source may opt into the exact legacy org
+  # repository. Default production source remains canonical personal Core.
+  [ValidateSet('GOD13emad/ChatGPTRemoteCommander','TandemVector-Labs/ChatGPTRemoteCommander-legacy')]
+  [string]$NoPromoteSourceRepo = 'GOD13emad/ChatGPTRemoteCommander',
   [ValidateRange(5,300)][int]$DrainTimeoutSeconds = 60
 )
 $ErrorActionPreference='Stop'
@@ -24,7 +28,13 @@ foreach($requestedProfile in $TargetProfile){
 }
 $TargetProfile=@($TargetProfile|Select-Object -Unique)
 
-$Repo='https://github.com/GOD13emad/ChatGPTRemoteCommander.git'
+if($NoPromoteSourceRepo -cne 'GOD13emad/ChatGPTRemoteCommander'){
+  if(-not $NoPromote -or $ExpectedCommit -notmatch '^[0-9a-fA-F]{40}$' -or
+     $SourceRef -cne $ExpectedCommit){
+    throw 'NOPROMOTE_ORG_SOURCE_REQUIRES_EXACT_PINNED_SHA'
+  }
+}
+$Repo='https://github.com/'+$NoPromoteSourceRepo+'.git'
 $StateRoot=Join-Path $env:LOCALAPPDATA 'ChatGPTRemoteCommander'
 $PauseFile=Join-Path $StateRoot 'maintenance\auto-update-paused.json'
 if(-not $Force -and (Test-Path -LiteralPath $PauseFile -PathType Leaf)){

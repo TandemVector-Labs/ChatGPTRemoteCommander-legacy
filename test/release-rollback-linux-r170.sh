@@ -79,7 +79,10 @@ START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "SOURCE=$TARGET BASELINE=$BASELINE" > "$ROOT/START_R170.txt"
 
 set +e
-timeout --signal=TERM --kill-after=10s 800s bash "$WORKSPACE/auto-update-linux.sh" \
+# The exact candidate belongs to this legacy organization. The upstream
+# stable rollback remains pinned separately to personal Core BASELINE.
+REMOTE_COMMANDER_REPO_URL=https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git \
+  timeout --signal=TERM --kill-after=10s 800s bash "$WORKSPACE/auto-update-linux.sh" \
   --install-dir "$ROOT/install" --source-ref "$TARGET" --expected-commit "$TARGET" \
   > "$ROOT/PROMOTE_R170.log" 2>&1
 PROMOTE_CODE=$?

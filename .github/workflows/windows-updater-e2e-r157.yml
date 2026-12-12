@@ -82,7 +82,7 @@ jobs:
           $env:LOCALAPPDATA=Join-Path $root 'STATE'
           $env:APPDATA=Join-Path $root 'ROAMING'
           $install=Join-Path $root 'INSTALL'
-          & pwsh.exe -NoLogo -NoProfile -NonInteractive -File .\auto-update-windows.ps1 -InstallDir $install -SourceRef $sha -ExpectedCommit $sha -TargetProfile default -NoPromote
+          & pwsh.exe -NoLogo -NoProfile -NonInteractive -File .\auto-update-windows.ps1 -InstallDir $install -SourceRef $sha -ExpectedCommit $sha -TargetProfile default -NoPromote -NoPromoteSourceRepo TandemVector-Labs/ChatGPTRemoteCommander-legacy
           if($LASTEXITCODE -ne 0){throw ('R157_UPDATER_FAILED_'+$LASTEXITCODE)}
 
       - name: Independently verify exact Job receipts and no promotion
