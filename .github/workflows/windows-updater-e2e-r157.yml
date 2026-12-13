@@ -15,6 +15,9 @@ on:
 permissions:
   contents: read
 
+env:
+  REMOTE_COMMANDER_REPO_URL: https://github.com/${{ github.repository }}.git
+
 concurrency:
   group: updater-no-promote-r157-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
@@ -71,6 +74,8 @@ jobs:
           Write-Output ('R157_PREFLIGHT_PASS_HEAD='+$head)
 
       - name: Actual candidate-first updater in isolated state (NoPromote)
+        env:
+          REMOTE_COMMANDER_REPO_URL: https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git
         shell: pwsh
         timeout-minutes: 42
         run: |
