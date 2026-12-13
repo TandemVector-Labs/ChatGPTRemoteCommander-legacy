@@ -246,3 +246,20 @@ test('fifth MMZ peer uses the existing authenticated transfer contract without o
   fs.rmSync(src,{recursive:true,force:true});fs.rmSync(dst,{recursive:true,force:true});
  }
 });
+
+test('send cannot publish through redirected peer transfers directory',()=>{
+ const root=create('PC');
+ const outside=fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-pilot-outside-'));
+ try{
+  const file=path.join(root,'safe-source.bin');fs.writeFileSync(file,'pilot-transfer-guard-fixture');
+  const pair=path.join(root,'pairs','Linux');fs.mkdirSync(pair,{recursive:true});
+  fs.symlinkSync(outside,path.join(pair,'transfers'),process.platform==='win32'?'junction':'dir');
+  const result=run(root,'send','--peer','Linux','--path',file,'--id','pilot-redirect-001');
+  assert.notEqual(result.status,0,'redirected peer directory must not publish');
+  assert.match(result.stderr,/TRANSFER_DIRECTORY_UNSAFE/,'reject the precise diverted directory, not an arbitrary failure');
+  assert.equal(fs.existsSync(path.join(outside,'pilot-redirect-001')),false,'do not create a transfer outside the owner pair root');
+ }finally{
+  fs.rmSync(root,{recursive:true,force:true});
+  fs.rmSync(outside,{recursive:true,force:true});
+ }
+});

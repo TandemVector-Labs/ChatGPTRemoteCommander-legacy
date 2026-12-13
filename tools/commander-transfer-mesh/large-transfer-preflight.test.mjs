@@ -61,3 +61,24 @@ test('modern worker capability and no transfer job provide read-only preflight r
   assert.equal(run.status,x.safeToAttempt?0:2);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+test('preflight never executes an attacker-selected worker from its data root',()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-preflight-execguard-'));
+ const marker=path.join(root,'untrusted-worker-executed');
+ try{
+  fs.writeFileSync(path.join(root,'node.json'),JSON.stringify({alias:'PC'}));
+  fs.writeFileSync(path.join(root,'durable-send.mjs'),[
+   "import fs from 'node:fs';",
+   "fs.writeFileSync(process.env.CTMESH_TEST_MARKER,'untrusted-script-was-run');",
+   "console.log(JSON.stringify({schema:'ctmesh-durable-v1',contractVersion:2,admissionQuotas:true}));"
+  ].join('\n'));
+  const r=spawnSync(process.execPath,[file,'--root',root,'--peer','Linux','--role','send','--bytes','1048576'],{
+   encoding:'utf8',timeout:10000,
+   env:{...process.env,CTMESH_TEST_MARKER:marker}
+  });
+  assert.equal(r.error,undefined,String(r.error));
+  assert.equal(fs.existsSync(marker),false,'root-selected executable must not run even when it imitates capabilities');
+  const body=JSON.parse(r.stdout.trim());
+  assert.equal(body.checks.compatibleDurableBackend,false,'untrusted worker bytes must be incompatible');
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});

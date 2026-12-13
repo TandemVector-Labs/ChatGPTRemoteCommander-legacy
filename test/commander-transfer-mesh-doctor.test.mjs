@@ -5,7 +5,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
-import {evaluatePeerConnectivity,assessDaemonIdentity} from '../tools/commander-transfer-mesh/doctor.mjs';
+import {evaluatePeerConnectivity,assessDaemonIdentity,isSafePeerFolderRoot} from '../tools/commander-transfer-mesh/doctor.mjs';
 
 const peers={
  PC:'EFE6R4U-O3B6JVV-N4OKZFL-7X4U24W-A5GFD4G-TM4OPRK-AXBDALA-OCJUBQ6',
@@ -103,4 +103,32 @@ test('doctor rejects forged daemon identity, wrong alias and malformed version',
   ]){
     assert.throws(()=>assessDaemonIdentity({...valid,...changed}),/identity mismatch|Invalid Syncthing version/);
   }
+});
+// Regression for an otherwise healthy-looking pair with redirected storage.
+// A Doctor health result must never bless a symlink/junction instead of the owner pair directory.
+test('Doctor only accepts real owner-scoped peer directories, never a symlink or junction',()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-org231-pairpath-'));
+ const outside=fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-org231-outside-'));
+ const verify=folderPath=>isSafePeerFolderRoot({root,peerName:'MMZ',folderPath});
+ try{
+  const pairs=path.join(root,'pairs');
+  const peer=path.join(pairs,'MMZ');
+  fs.mkdirSync(peer,{recursive:true});
+  assert.equal(verify(peer),true,'real unredirected peer directory is valid');
+  assert.equal(verify(path.join(root,'private')),false,'wrong pair path is denied');
+  fs.rmSync(peer,{recursive:true});
+  assert.equal(verify(peer),false,'missing peer directory is denied');
+  const remote=path.join(outside,'remote');
+  fs.mkdirSync(remote);
+  fs.symlinkSync(remote,peer,process.platform==='win32'?'junction':'dir');
+  assert.equal(verify(peer),false,'redirected peer leaf is denied');
+  fs.unlinkSync(peer);
+  fs.rmdirSync(pairs);
+  fs.mkdirSync(path.join(outside,'MMZ'));
+  fs.symlinkSync(outside,pairs,process.platform==='win32'?'junction':'dir');
+  assert.equal(verify(peer),false,'redirected pairs parent is denied');
+ }finally{
+  fs.rmSync(root,{recursive:true,force:true});
+  fs.rmSync(outside,{recursive:true,force:true});
+ }
 });
