@@ -52,6 +52,24 @@ test('private specialist file names are never accepted', () => fixture(args => {
   fs.writeFileSync(path.join(args.core, 'coucou-private.mjs'), 'unsafe');
   assert.throws(() => verifyCompiledCore(args), /NATIVE_CORE_UNSAFE_EXTRACTED_PATH/);
 }));
+test('archived specialist paths fail closed even with matching embedded and source manifests', () => fixture(args => {
+  const baseline = JSON.parse(fs.readFileSync(args.sourceManifest, 'utf8'));
+  for (const leaked of [
+    'src/coucou-bridge.mjs',
+    'extensions/coucou-bridge/agent.json',
+    'extensions/coucou-bridge/SKILL.md',
+    'tools/personalization-project-skills.mjs'
+  ]) {
+    const m = structuredClone(baseline);
+    m.files[leaked] = sha256('synthetic-private-payload');
+    m.count += 1;
+    const bytes = JSON.stringify(m) + '\n';
+    fs.writeFileSync(args.sourceManifest, bytes);
+    fs.writeFileSync(path.join(args.core, 'source-manifest.json'), bytes);
+    assert.throws(() => verifyCompiledCore(args), /NATIVE_CORE_UNSAFE_MANIFEST_PATH/, leaked);
+  }
+}));
+
 test('rewritten embedded manifest is refused even if self-consistent', () => fixture(args => {
   const p = path.join(args.core, 'source-manifest.json');
   const m = JSON.parse(fs.readFileSync(p, 'utf8'));
