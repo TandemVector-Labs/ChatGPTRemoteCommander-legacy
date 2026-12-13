@@ -241,6 +241,41 @@ try{
     & icacls.exe $grant.Path /grant $grant.Rule /T /C /Q | Out-Null
     if($LASTEXITCODE -ne 0){throw 'R157_STANDARD_USER_ACL_GRANT_FAILED'}
   }
+  # The GitHub-hosted R157 sandbox is initially owned by runneradmin.
+  # Its inherited Runner/Users Allow ACEs are correctly rejected by
+  # the Router. Make only this disposable TEMP private to the synthetic
+  # standard account; never weaken the runtime Router DACL admission.
+  $routerQaTemp=Join-Path $Root 'TEMP'
+  $routerQaItem=Get-Item -LiteralPath $routerQaTemp -Force -ErrorAction Stop
+  if(-not $routerQaItem.PSIsContainer -or
+     ($routerQaItem.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+    throw 'R157_ROUTER_TEMP_UNSAFE_TYPE'
+  }
+  $routerQaSid=[string]$user.SID.Value
+  if($routerQaSid -notmatch '^S-1-5-21-(?:[0-9]+-){3}[0-9]+$'){
+    throw 'R157_ROUTER_TEMP_BAD_STANDARD_SID'
+  }
+  & icacls.exe $routerQaTemp /inheritance:r /Q | Out-Null
+  if($LASTEXITCODE -ne 0){throw 'R157_ROUTER_TEMP_INHERITANCE_LOCK_FAILED'}
+  & icacls.exe $routerQaTemp /grant:r ('*'+$routerQaSid+':(OI)(CI)F') '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q | Out-Null
+  if($LASTEXITCODE -ne 0){throw 'R157_ROUTER_TEMP_EXACT_GRANTS_FAILED'}
+  $routerQaRules=@((Get-Acl -LiteralPath $routerQaTemp).GetAccessRules(
+      $true,$true,[Security.Principal.SecurityIdentifier]))
+  $routerQaTrusted=@($routerQaSid,'S-1-5-18','S-1-5-32-544')
+  $routerQaForeign=@($routerQaRules|Where-Object{
+      $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+      [int64]$_.FileSystemRights -gt 0 -and
+      $_.IdentityReference.Value -notin $routerQaTrusted
+  })
+  $routerQaCallerRw=@($routerQaRules|Where-Object{
+      $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+      $_.IdentityReference.Value -eq $routerQaSid -and
+      (([int64]$_.FileSystemRights -band 3) -eq 3)
+  })
+  if($routerQaForeign.Count -gt 0 -or $routerQaCallerRw.Count -eq 0){
+    throw 'R157_ROUTER_TEMP_NATIVE_ACL_UNPROVEN'
+  }
+  Write-Output 'R157_ROUTER_PRIVATE_TEMP_ACL_PASS'
   $pwsh=Join-Path $PSHOME 'pwsh.exe'
   if(-not(Test-Path -LiteralPath $pwsh -PathType Leaf)){throw 'R157_STANDARD_USER_PWSH_MISSING'}
   [IO.File]::WriteAllText((Join-Path $Root 'R157_STANDARD_USER.path'),[string]$env:PATH,[Text.UTF8Encoding]::new($false))
