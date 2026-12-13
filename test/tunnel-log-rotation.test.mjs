@@ -76,6 +76,25 @@ function run(args, options = {}) {
   });
 }
 
+test('tunnel wrapper rejects PATH-selected child before any process or log creation', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'rc-tunnel-path-guard-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'out.log'), status = path.join(dir, 'status.json');
+  const marker = path.join(dir, 'should-not-execute.txt');
+  const executableName = path.basename(process.execPath);
+  const fixtureCode = 'require("node:fs").writeFileSync(process.argv[1],"UNEXPECTED_CHILD_START")';
+  const result = await run([
+    runner, '--log-file', log, '--status-file', status, '--',
+    executableName, '-e', fixtureCode, marker
+  ], { env: { ...process.env,
+    PATH: path.dirname(process.execPath) + path.delimiter + (process.env.PATH ?? '') } });
+  assert.notEqual(result.code, 0, 'ambient PATH child must fail closed');
+  assert.match(result.stderr, /TUNNEL_CHILD_ABSOLUTE_PATH_REQUIRED/);
+  assert.equal(fs.existsSync(marker), false, 'PATH child must never start');
+  assert.equal(fs.existsSync(log), false, 'invalid configuration must not write an output log');
+  assert.equal(fs.existsSync(status), false, 'invalid configuration must not write a status file');
+});
+
 test('tunnel log runner rotates without restarting child and preserves the complete stream', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'rc-tunnel-log-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
