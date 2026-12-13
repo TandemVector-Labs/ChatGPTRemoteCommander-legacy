@@ -132,3 +132,26 @@ test('Doctor only accepts real owner-scoped peer directories, never a symlink or
   fs.rmSync(outside,{recursive:true,force:true});
  }
 });
+
+
+test('Doctor rejects traversal peer names and ancestor links before health certification',()=>{
+ const sandbox=fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-doctor-traversal-'));
+ const real=path.join(sandbox,'owned'),alias=path.join(sandbox,'redirect');
+ const valid=path.join(real,'pairs','MMZ');
+ try{
+  fs.mkdirSync(valid,{recursive:true});
+  assert.equal(isSafePeerFolderRoot({root:real,peerName:'MMZ',folderPath:valid}),true);
+  // A previous implementation joined peerName='..' to pairs and accepted
+  // the app root as a connected peer. These inputs are never peer identities.
+  assert.equal(isSafePeerFolderRoot({root:real,peerName:'..',folderPath:real}),false);
+  assert.equal(isSafePeerFolderRoot({root:real,peerName:'../MMZ',folderPath:valid}),false);
+  assert.equal(isSafePeerFolderRoot({root:real,peerName:'./MMZ',folderPath:valid}),false);
+  assert.equal(isSafePeerFolderRoot({root:real,peerName:'unknown',folderPath:path.join(real,'pairs','unknown')}),false);
+  assert.equal(isSafePeerFolderRoot({root:'relative-root',peerName:'MMZ',folderPath:valid}),false);
+  assert.equal(isSafePeerFolderRoot({root:real,peerName:'MMZ',folderPath:'relative-path'}),false);
+  fs.symlinkSync(real,alias,process.platform==='win32'?'junction':'dir');
+  assert.equal(isSafePeerFolderRoot({
+   root:alias,peerName:'MMZ',folderPath:path.join(alias,'pairs','MMZ')
+  }),false,'read-only doctor must reject a redirected root ancestor');
+ }finally{fs.rmSync(sandbox,{recursive:true,force:true});}
+});

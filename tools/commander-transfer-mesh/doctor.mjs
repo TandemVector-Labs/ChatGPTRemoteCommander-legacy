@@ -24,15 +24,20 @@ function err(e){output.errors.push(String(e?.message||e).slice(0,200).replace(/<
  * This is a read-only check, not an authorization or permission grant.
  */
 export function isSafePeerFolderRoot({root,peerName,folderPath}={}){
- if(typeof root!=='string'||!root||typeof peerName!=='string'||!peerName||
-   typeof folderPath!=='string'||!folderPath)return false;
+ if(typeof root!=='string'||!path.isAbsolute(root)||
+    typeof folderPath!=='string'||!path.isAbsolute(folderPath)||
+    typeof peerName!=='string'||!Object.hasOwn(IDS,peerName))return false;
  try{
   const ownerRoot=path.resolve(root),pairs=path.join(ownerRoot,'pairs');
   const expected=path.join(pairs,peerName);
   if(path.resolve(folderPath)!==expected)return false;
-  for(const directory of [ownerRoot,pairs,expected]){
+  // Never certify an arbitrary caller-selected folder as a peer. Validate
+  // the enrolled peer name before path joining, and inspect the whole lexical
+  // directory ancestry (not just the pilot-managed final three segments).
+  for(let directory=expected;;directory=path.dirname(directory)){
    const stat=fs.lstatSync(directory);
    if(!stat.isDirectory()||stat.isSymbolicLink())return false;
+   if(path.dirname(directory)===directory)break;
   }
   return fs.realpathSync(folderPath)===fs.realpathSync(expected);
  }catch{return false;}
