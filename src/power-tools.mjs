@@ -1,3 +1,4 @@
+import { compileBoundedShellBlockPattern, commandWithinPatternLimit } from './shell-block-regexp-policy.mjs';
 import os from 'node:os';
 import {boundedCommandTimeout} from './command-timeout-limits.mjs';
 import path from 'node:path';
@@ -61,8 +62,9 @@ function checkShell(ctx, command) {
   const cfg = power(ctx);
   if (cfg.allowShell !== true) throw new Error('shell execution is disabled');
   if (typeof command !== 'string' || command.trim().length === 0) throw new Error('command is required');
+  if (!commandWithinPatternLimit(command)) throw new Error('SHELL_BLOCK_COMMAND_TOO_LONG');
   for (const raw of cfg.blockedShellPatterns || []) {
-    const pattern = new RegExp(raw, 'i');
+    const pattern = compileBoundedShellBlockPattern(raw);
     if (pattern.test(command)) throw new Error(`command blocked by policy: ${raw}`);
   }
   return command;
