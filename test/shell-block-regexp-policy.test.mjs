@@ -33,3 +33,18 @@ test('both Power Mode paths use fail-closed shared helper',()=>{
     assert.doesNotMatch(s,/new RegExp\(raw, 'i'\)/);
   }
 });
+
+
+test('bounded shell deny policy compiles only static matchers, never user-derived RegExp', () => {
+  const code=readFileSync(new URL('../src/shell-block-regexp-policy.mjs',import.meta.url),'utf8');
+  assert.doesNotMatch(code,/new RegExp\s*\(/);
+  assert.equal(compileBoundedShellBlockPattern('shutdown').test('SHUTDOWN /s'),true);
+  assert.equal(compileBoundedShellBlockPattern('^shutdown$').test('shutdown'),true);
+  assert.equal(compileBoundedShellBlockPattern('^shutdown$').test('echo shutdown'),false);
+  assert.equal(compileBoundedShellBlockPattern('^shutdown').test('shutdown /s'),true);
+  assert.equal(compileBoundedShellBlockPattern('shutdown$').test('echo shutdown'),true);
+  assert.equal(compileBoundedShellBlockPattern('shutdown$').test('shutdown /s'),false);
+  assert.throws(()=>compileBoundedShellBlockPattern('^(shutdown|halt)$'),/SHELL_BLOCK_PATTERN_UNSAFE/);
+  assert.equal(compileBoundedShellBlockPattern('.*').test(''),true);
+  assert.equal(compileBoundedShellBlockPattern('.+').test(''),false);
+});
