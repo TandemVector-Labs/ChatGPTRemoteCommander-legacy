@@ -86,15 +86,13 @@ function assertRouterWindowsPrivateAcl(target,kind) {
   const stamp=st=>[st.dev,st.ino,st.ctimeNs,st.mtimeNs,st.birthtimeNs,st.mode].join(':');
   if(before.isSymbolicLink()||(kind==='file'?!before.isFile()||before.nlink!==1n:!before.isDirectory())) failRouterWinAcl();
   if(routerWindowsAclProofCache.get(cacheKey)===stamp(before)) return;
-  const root=process.env.SystemRoot||process.env.windir||'';
-  if(typeof root!=='string'||!path.win32.isAbsolute(root)||root.startsWith('\\\\')
-    ||root!==path.win32.normalize(root)||root.length>260) failRouterWinAcl();
-  const exe=path.win32.join(root,'System32','WindowsPowerShell','v1.0','powershell.exe');
-  for(const segment of [
-    path.win32.join(root,'System32'),
-    path.win32.join(root,'System32','WindowsPowerShell'),
-    path.win32.join(root,'System32','WindowsPowerShell','v1.0'),exe
-  ]){
+  // Fail closed unless this is the trusted C:\\Windows OS installation.
+  // FileName and all checked executable ancestors are static, never built
+  // from inherited environment or a user-controlled state pathname.
+  const installedRoot=String(process.env.SystemRoot||'').replace(/\\+$/,'').toLowerCase();
+  if(installedRoot!=='c:\\windows') failRouterWinAcl();
+  const exe="C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+  for(const segment of ["C:\\Windows\\System32","C:\\Windows\\System32\\WindowsPowerShell","C:\\Windows\\System32\\WindowsPowerShell\\v1.0","C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]){
     const st=fs.lstatSync(segment);
     if(st.isSymbolicLink()||(segment===exe?!st.isFile():!st.isDirectory())) failRouterWinAcl();
   }

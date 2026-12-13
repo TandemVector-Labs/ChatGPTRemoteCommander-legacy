@@ -484,7 +484,7 @@ test('Router rejects unknown legacy directory fence and never deletes it',()=>{
 test('Router Windows native DACL denies broad parent and modified migration fence', {skip:process.platform!=='win32'},()=>{
  const root=temp(),safe=path.join(root,'safe'),broad=path.join(root,'broad');
  const state=g=>({schema:1,profile:'qa',generation:g,active:{port:41001,version:'qa',commit:'a'.repeat(40),configSha256:'b'.repeat(64)}});
- const ps=path.win32.join(process.env.SystemRoot||process.env.windir,'System32','WindowsPowerShell','v1.0','powershell.exe');
+ const ps="C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
  const poison=String.raw`
 $ProgressPreference='SilentlyContinue'
 $ErrorActionPreference='Stop'
