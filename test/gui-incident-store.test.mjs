@@ -184,3 +184,50 @@ test('incident file mode is private on POSIX hosts',()=>ownFile(async file=>{
  if(process.platform!=='win32')assert.equal(mode&0o077,0);
  await s.resolve(receipt);
 }));
+
+test('rejects redirected ancestor folders before writing private native-input evidence',async(t)=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'rc-gui-incident-redir-root-'));
+ const outside=await fs.mkdtemp(path.join(os.tmpdir(),'rc-gui-incident-redir-outside-'));
+ try{
+  const redirected=path.join(root,'state-link');
+  try{await fs.symlink(outside,redirected,process.platform==='win32'?'junction':'dir');}
+  catch(e){if(['EPERM','EACCES','ENOTSUP'].includes(e?.code)){t.skip('symlink privilege absent');return;}throw e;}
+  await fs.mkdir(path.join(outside,'leaf'));
+  const file=path.join(redirected,'leaf','pending.json');
+  const store=createGuiInputIncidentStore({file});
+  await assert.rejects(store.begin('gui_mouse_click'),/GUI_INCIDENT_STORAGE_UNAVAILABLE/,
+   'a redirected parent may not receive private evidence before native GUI input');
+  assert.equal(await fs.stat(outside).then(s=>s.isDirectory()),true);
+  await assert.rejects(fs.lstat(path.join(outside,'leaf','pending.json')),{code:'ENOENT'});
+  await assert.rejects(store.pending(),/GUI_INCIDENT_STORAGE_UNAVAILABLE/,
+   'read-only pending must also fail closed on a redirected parent');
+ }finally{
+  await fs.rm(root,{recursive:true,force:true});
+  await fs.rm(outside,{recursive:true,force:true});
+ }
+});
+
+test('rejects replaced parent before pending lookup or resolution, preserving foreign file',async(t)=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'rc-gui-incident-swap-root-'));
+ const outside=await fs.mkdtemp(path.join(os.tmpdir(),'rc-gui-incident-swap-outside-'));
+ try{
+  const owner=path.join(root,'owner'),retained=path.join(root,'owner-retained');
+  await fs.mkdir(path.join(owner,'leaf'),{recursive:true});
+  await fs.mkdir(path.join(outside,'leaf'),{recursive:true});
+  const file=path.join(owner,'leaf','pending.json');
+  const store=createGuiInputIncidentStore({file});
+  const handle=await store.begin('gui_key_press');
+  await fs.rename(owner,retained);
+  try{await fs.symlink(outside,owner,process.platform==='win32'?'junction':'dir');}
+  catch(e){if(['EPERM','EACCES','ENOTSUP'].includes(e?.code)){t.skip('symlink privilege absent');return;}throw e;}
+  const foreign=path.join(outside,'leaf','pending.json');
+  await fs.writeFile(foreign,'foreign-sentinel');
+  await assert.rejects(store.pending(),/GUI_INCIDENT_STORAGE_UNAVAILABLE/);
+  await assert.rejects(store.resolve(handle),/GUI_INCIDENT_STORAGE_UNAVAILABLE/);
+  assert.equal(await fs.readFile(foreign,'utf8'),'foreign-sentinel');
+  assert.match(await fs.readFile(path.join(retained,'leaf','pending.json'),'utf8'),/PENDING_NATIVE_EFFECT/);
+ }finally{
+  await fs.rm(root,{recursive:true,force:true});
+  await fs.rm(outside,{recursive:true,force:true});
+ }
+});
