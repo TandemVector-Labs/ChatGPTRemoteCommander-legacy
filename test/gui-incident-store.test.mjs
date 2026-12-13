@@ -22,12 +22,29 @@ const image=()=>({
 const config={config:{powerMode:{enabled:true,guiControl:{
  enabled:true,allowScreenshot:true,allowMouse:true,allowKeyboard:true,allowWindowFocus:true
 }}}};
+function fixtureTakeoverProvider(platform='win32'){
+ const providerId='fixture-native-'+platform;
+ const session={ownerPrincipal:'fixture-owner',sessionId:'fixture-session',seatId:'fixture-seat',displayId:'fixture-display',interactive:true,ownerAuthenticated:true};
+ const grant=async({ttlSeconds=60}={})=>{
+  const nowMs=Date.now();
+  return {ok:true,takeoverEvidence:{
+   provider:{providerId,platform,transport:'synthetic-test-provider',session,
+    activityEvidenceSource:'physical',activityEvidenceIncludesSynthetic:false,isolationAuthority:null,
+    capabilities:{observe:true,screenshot:true,activityDetection:true,physicalInputProtection:true,emergencyRelease:true,pointer:true,keyboard:true,semanticInvoke:true,isolatedDesktop:false}},
+   expectedSession:session,activityEvidence:{source:'physical',reliable:true,excludesSyntheticInput:true,observedAtMs:nowMs,idleMs:60000},
+   explicitOwnerApproval:false
+  },inputProtectionReceipt:{active:true,kind:'NATIVE_PHYSICAL_INPUT_PROTECTION',providerId,sessionId:session.sessionId,leaseId:'fixture-protection-lease',
+   releaseOnAgentExit:true,releaseOnEmergency:true,expiresAtMs:nowMs+ttlSeconds*1000}};
+ };
+ grant.release=async()=>({ok:true,released:true});
+ return grant;
+}
 function controller(incidentStore,{invoke=async(req)=>(req.action==='screenshot'?image():{ok:true,available:true}),platform='win32'}={}){
  let calls=0;
  const c=createGuiController({
   platform,incidentStore,token:()=>('a'.repeat(48)),isStopped:async()=>false,
   invoke:async req=>{calls++;return invoke(req);},closeInvoke:()=>{},
-  now:()=>1000
+  takeoverProvider:fixtureTakeoverProvider(platform),now:()=>1000
  });
  return {run:(name,args={})=>c.execute(config,name,args),get calls(){return calls}};
 }
@@ -72,9 +89,14 @@ test('unknown native input persists across fresh controller and never replays',(
  const status=await fresh.run('gui_status');
  assert.equal(status.uncertain,true);
  assert.equal(status.incidentPending,true);
- assert.equal(status.reason,'NATIVE_OUTCOME_UNCERTAIN_RESTART_REQUIRED');
- await assert.rejects(fresh.run('gui_session_begin',{mode:'observe'}),/GUI_OUTCOME_UNCERTAIN/);
- assert.equal(fresh.calls,0);
+ assert.equal(status.reason,'GUI_INCIDENT_REVIEW_REQUIRED');
+ assert.equal(status.readOnlyAvailable,true);
+ assert.equal(status.inputAvailable,false);
+ const lease=await fresh.run('gui_session_begin',{mode:'observe'});
+ assert.equal(lease.mode,'observe');
+ await assert.rejects(fresh.run('gui_key_press',{lease:lease.lease,frame:'ignored',keys:['A']}),/GUI_INCIDENT_REVIEW_REQUIRED/);
+ assert.equal(fresh.calls,2);
+ assert.equal(await fs.readFile(file,'utf8'),json);
 }));
 test('strong Linux pre-dispatch no-effect proof clears pending evidence without replay',()=>ownFile(async file=>{
  const store=createGuiInputIncidentStore({file});
@@ -136,9 +158,14 @@ test('real child process termination leaves private pending evidence and blocks 
  const fresh=controller(createGuiInputIncidentStore({file}));
  const status=await fresh.run('gui_status');
  assert.equal(status.available,false);
+ assert.equal(status.inputAvailable,false);
+ assert.equal(status.incidentPending,true);
  assert.equal(status.uncertain,true);
- await assert.rejects(fresh.run('gui_session_begin',{mode:'observe'}),/GUI_OUTCOME_UNCERTAIN/);
- assert.equal(fresh.calls,0);
+ const observed=await fresh.run('gui_session_begin',{mode:'observe'});
+ assert.equal(observed.mode,'observe');
+ await assert.rejects(fresh.run('gui_mouse_click',{lease:observed.lease,frame:'ignored',x:1,y:1}),/GUI_INCIDENT_REVIEW_REQUIRED/);
+ assert.equal(fresh.calls,2);
+ assert.equal((await fs.readFile(file,'utf8')).includes('PENDING_NATIVE_EFFECT'),true);
 }));
 test('read-only status and screenshot do not create a phantom incident',()=>ownFile(async file=>{
  const store=createGuiInputIncidentStore({file});
@@ -157,3 +184,50 @@ test('incident file mode is private on POSIX hosts',()=>ownFile(async file=>{
  if(process.platform!=='win32')assert.equal(mode&0o077,0);
  await s.resolve(receipt);
 }));
+
+test('rejects redirected ancestor folders before writing private native-input evidence',async(t)=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'rc-gui-incident-redir-root-'));
+ const outside=await fs.mkdtemp(path.join(os.tmpdir(),'rc-gui-incident-redir-outside-'));
+ try{
+  const redirected=path.join(root,'state-link');
+  try{await fs.symlink(outside,redirected,process.platform==='win32'?'junction':'dir');}
+  catch(e){if(['EPERM','EACCES','ENOTSUP'].includes(e?.code)){t.skip('symlink privilege absent');return;}throw e;}
+  await fs.mkdir(path.join(outside,'leaf'));
+  const file=path.join(redirected,'leaf','pending.json');
+  const store=createGuiInputIncidentStore({file});
+  await assert.rejects(store.begin('gui_mouse_click'),/GUI_INCIDENT_STORAGE_UNAVAILABLE/,
+   'a redirected parent may not receive private evidence before native GUI input');
+  assert.equal(await fs.stat(outside).then(s=>s.isDirectory()),true);
+  await assert.rejects(fs.lstat(path.join(outside,'leaf','pending.json')),{code:'ENOENT'});
+  await assert.rejects(store.pending(),/GUI_INCIDENT_STORAGE_UNAVAILABLE/,
+   'read-only pending must also fail closed on a redirected parent');
+ }finally{
+  await fs.rm(root,{recursive:true,force:true});
+  await fs.rm(outside,{recursive:true,force:true});
+ }
+});
+
+test('rejects replaced parent before pending lookup or resolution, preserving foreign file',async(t)=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'rc-gui-incident-swap-root-'));
+ const outside=await fs.mkdtemp(path.join(os.tmpdir(),'rc-gui-incident-swap-outside-'));
+ try{
+  const owner=path.join(root,'owner'),retained=path.join(root,'owner-retained');
+  await fs.mkdir(path.join(owner,'leaf'),{recursive:true});
+  await fs.mkdir(path.join(outside,'leaf'),{recursive:true});
+  const file=path.join(owner,'leaf','pending.json');
+  const store=createGuiInputIncidentStore({file});
+  const handle=await store.begin('gui_key_press');
+  await fs.rename(owner,retained);
+  try{await fs.symlink(outside,owner,process.platform==='win32'?'junction':'dir');}
+  catch(e){if(['EPERM','EACCES','ENOTSUP'].includes(e?.code)){t.skip('symlink privilege absent');return;}throw e;}
+  const foreign=path.join(outside,'leaf','pending.json');
+  await fs.writeFile(foreign,'foreign-sentinel');
+  await assert.rejects(store.pending(),/GUI_INCIDENT_STORAGE_UNAVAILABLE/);
+  await assert.rejects(store.resolve(handle),/GUI_INCIDENT_STORAGE_UNAVAILABLE/);
+  assert.equal(await fs.readFile(foreign,'utf8'),'foreign-sentinel');
+  assert.match(await fs.readFile(path.join(retained,'leaf','pending.json'),'utf8'),/PENDING_NATIVE_EFFECT/);
+ }finally{
+  await fs.rm(root,{recursive:true,force:true});
+  await fs.rm(outside,{recursive:true,force:true});
+ }
+});

@@ -43,6 +43,7 @@ test('send -> mirror -> receive validates bytes and hash and no overwrite',()=>{
   const st=run(dst,'status','--peer','PC','--id','test-hash-001');
   assert.equal(JSON.parse(st.stdout).status,'RECEIVED_HASH_VERIFIED');
   const dest=path.join(dst,'inbox');
+  fs.mkdirSync(dest);
   const recv=run(dst,'receive','--peer','PC','--id','test-hash-001','--dest',dest);
   assert.equal(recv.status,0,recv.stderr);
   assert.deepEqual(fs.readFileSync(path.join(dest,'sample.bin')),input);
@@ -217,4 +218,50 @@ test('real child-process kill during final receive safely resumes a verified pre
   assert.notEqual(repeated.status,0);
   assert.match(repeated.stderr,/Destination exists/);
  });
+});
+
+test('fifth MMZ peer uses the existing authenticated transfer contract without overwrite',()=>{
+ const src=create('MMZ'),dst=create('PC');
+ try{
+  const id='five-peer-mmz-20261028',data=Buffer.from('commander-mmz-fifth-peer');
+  const input=path.join(src,'payload.txt');fs.writeFileSync(input,data);
+  const sent=run(src,'send','--peer','PC','--path',input,'--id',id);
+  assert.equal(sent.status,0,sent.stderr);
+  const receipt=JSON.parse(sent.stdout);
+  assert.equal(receipt.from,'MMZ');assert.equal(receipt.to,'PC');
+  const source=path.join(src,'pairs','PC','transfers',id);
+  const target=path.join(dst,'pairs','MMZ','transfers',id);
+  fs.mkdirSync(path.dirname(target),{recursive:true});
+  fs.cpSync(source,target,{recursive:true,errorOnExist:true,force:false});
+  const observed=run(dst,'status','--peer','MMZ','--id',id);
+  assert.equal(observed.status,0,observed.stderr);
+  assert.equal(JSON.parse(observed.stdout).status,'RECEIVED_HASH_VERIFIED');
+  const output=path.join(dst,'inbox');
+  fs.mkdirSync(output);
+  const delivered=run(dst,'receive','--peer','MMZ','--id',id,'--dest',output);
+  assert.equal(delivered.status,0,delivered.stderr);
+  assert.equal(JSON.parse(delivered.stdout).status,'DELIVERED_HASH_VERIFIED');
+  assert.deepEqual(fs.readFileSync(path.join(output,'payload.txt')),data);
+  const again=run(dst,'receive','--peer','MMZ','--id',id,'--dest',output);
+  assert.notEqual(again.status,0,'a duplicate must never overwrite the first delivery');
+ }finally{
+  fs.rmSync(src,{recursive:true,force:true});fs.rmSync(dst,{recursive:true,force:true});
+ }
+});
+
+test('send cannot publish through redirected peer transfers directory',()=>{
+ const root=create('PC');
+ const outside=fs.mkdtempSync(path.join(os.tmpdir(),'ctmesh-pilot-outside-'));
+ try{
+  const file=path.join(root,'safe-source.bin');fs.writeFileSync(file,'pilot-transfer-guard-fixture');
+  const pair=path.join(root,'pairs','Linux');fs.mkdirSync(pair,{recursive:true});
+  fs.symlinkSync(outside,path.join(pair,'transfers'),process.platform==='win32'?'junction':'dir');
+  const result=run(root,'send','--peer','Linux','--path',file,'--id','pilot-redirect-001');
+  assert.notEqual(result.status,0,'redirected peer directory must not publish');
+  assert.match(result.stderr,/TRANSFER_DIRECTORY_UNSAFE/,'reject the precise diverted directory, not an arbitrary failure');
+  assert.equal(fs.existsSync(path.join(outside,'pilot-redirect-001')),false,'do not create a transfer outside the owner pair root');
+ }finally{
+  fs.rmSync(root,{recursive:true,force:true});
+  fs.rmSync(outside,{recursive:true,force:true});
+ }
 });

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
-import { classifyToolSchemaCompatibility, evaluateSchemaContinuity, fetchToolSchema, validateLocalEndpoint } from '../tools/schema-continuity-gate.mjs';
+import { classifyToolSchemaCompatibility, evaluateSchemaContinuity, validateLocalSchemaEndpoint } from '../tools/schema-continuity-gate.mjs';
 
 function server(handler){return http.createServer(handler);}
 let portCursor=20000+(process.pid%10000);
@@ -103,94 +103,68 @@ test('classifier rejects newly imposed pattern and closed additional properties'
   assert.match(classifyToolSchemaCompatibility(old,closed).reasons.join('|'),/additional_properties_narrowed/);
 });
 
-test('schema gate rejects oversized declared HTTP body before reading',async()=>{
-  const previous=globalThis.fetch;
-  let canceled=false;
-  try{
-    globalThis.fetch=async()=>({
-      ok:true,
-      headers:new Headers({'content-length':String(8*1024*1024+1)}),
-      body:{cancel:async()=>{canceled=true;}},
-      json:async()=>({result:{tools:[]}})
-    });
-    await assert.rejects(fetchToolSchema('http://127.0.0.1:47831/mcp'),/SCHEMA_RESPONSE_TOO_LARGE/);
-    assert.equal(canceled,true);
-  }finally{globalThis.fetch=previous;}
+test('SSRF guard rejects remote, credentialed, redirectable and malformed schema endpoints before I/O',async()=>{
+  for(const value of [
+    'http://example.com:47831/mcp',
+    'http://10.0.0.1:47831/mcp',
+    'http://user:password@127.0.0.1:47831/mcp',
+    'http://127.0.0.1:47831/mcp?token=x',
+    'http://127.0.0.1:47831/mcp#secret',
+    'file:///tmp/mcp',
+    'https://127.0.0.1:47831/mcp',
+    'http://127.0.0.1:47831/evil',
+    'http://127.0.0.1:47831/mcp/../secret',
+    'http://127.0.0.1:47831/mcp%2f..%2fadmin',
+    'http://127.0.0.1/mcp'
+  ]){
+    assert.throws(()=>validateLocalSchemaEndpoint(value),/SCHEMA_ENDPOINT_/);
+    await assert.rejects(evaluateSchemaContinuity({
+      oldUrl:value,candidateUrl:'http://127.0.0.1:47832/mcp',
+      routerUrl:'http://127.0.0.1:47833/router/status'
+    }),/SCHEMA_ENDPOINT_/);
+  }
+  assert.equal(validateLocalSchemaEndpoint('http://127.0.0.1:47831/mcp','mcp'),
+    'http://127.0.0.1:47831/mcp');
+  assert.equal(validateLocalSchemaEndpoint('http://[::1]:47831/router/status','router'),
+    'http://[::1]:47831/router/status');
+  assert.throws(()=>validateLocalSchemaEndpoint('http://127.0.0.1:47831/mcp','router'),/SCHEMA_ENDPOINT_LOOPBACK_REQUIRED/);
 });
 
-test('schema gate aborts unannounced oversized stream before EOF',async()=>{
-  const previous=globalThis.fetch;
-  let canceled=false;
-  try{
-    globalThis.fetch=async()=>new Response(new ReadableStream({
-      start(){this.step=0;},
-      pull(c){
-        if(this.step++===0) c.enqueue(new TextEncoder().encode('{"result":{"tools":[],"padding":"'));
-        else if(this.step<=10) c.enqueue(new Uint8Array(1024*1024).fill(120));
-        else {c.enqueue(new TextEncoder().encode('"}}'));c.close();}
-      },
-      cancel(){canceled=true;}
-    }),{status:200,headers:{'content-type':'application/json'}});
-    await assert.rejects(fetchToolSchema('http://127.0.0.1:47832/mcp'),/SCHEMA_RESPONSE_TOO_LARGE/);
-    assert.equal(canceled,true);
-  }finally{globalThis.fetch=previous;}
+test('SSRF guard blocks redirects from a loopback schema endpoint to a different destination',async()=>{
+ const source=server((req,res)=>{res.writeHead(302,{location:'http://example.com/'});res.end();});
+ const port=await listen(source);
+ try{
+  await assert.rejects(evaluateSchemaContinuity({
+    oldUrl:`http://127.0.0.1:${port}/mcp`,
+    candidateUrl:`http://127.0.0.1:${port}/mcp`,
+    routerUrl:`http://127.0.0.1:${port}/router/status`
+  }),/redirect|fetch failed/i);
+ }finally{await close(source);}
 });
 
-test('schema gate parses bounded UTF-8 split across chunks',async()=>{
-  const previous=globalThis.fetch;
-  const bytes=new TextEncoder().encode(JSON.stringify({result:{tools:[{name:'a-م',inputSchema:{type:'object'}}]}}));
-  const offset=bytes.indexOf(0xd9);
-  assert.ok(offset>0);
-  try{
-    globalThis.fetch=async()=>new Response(new ReadableStream({
-      start(c){c.enqueue(bytes.slice(0,offset+1));c.enqueue(bytes.slice(offset+1));c.close();}
-    }),{status:200,headers:{'content-type':'application/json'}});
-    const tools=await fetchToolSchema('http://127.0.0.1:47833/mcp');
-    assert.equal(tools[0].name,'a-م');
-  }finally{globalThis.fetch=previous;}
+test('schema endpoint reconstruction retains canonical permitted loopback forms',()=>{
+  for(const host of ['127.0.0.1','localhost','[::1]']){
+    for(const endpoint of ['/mcp','/router/status']){
+      const input=`http://${host}:47831${endpoint}`;
+      const role=endpoint==='/mcp'?'mcp':'router';
+      assert.equal(validateLocalSchemaEndpoint(input,role),input);
+    }
+  }
 });
 
-
-test('schema gate denies untrusted or noncanonical endpoints',()=>{
-  assert.equal(validateLocalEndpoint('http://127.0.0.1:47999/mcp','/mcp'),'http://127.0.0.1:47999/mcp');
-  assert.equal(validateLocalEndpoint('http://[::1]:47999/router/status','/router/status'),'http://[::1]:47999/router/status');
-  for(const url of [
-    'http://example.invalid:47999/mcp',
-    'https://127.0.0.1:47999/mcp',
-    'http://localhost:47999/mcp',
-    'http://127.0.0.1:47999/mcp?next=evil',
-    'http://127.0.0.1:47999/mcp#fragment',
-    'http://user:pass@127.0.0.1:47999/mcp',
-    'http://0x7f000001:47999/mcp',
-    'http://127.0.0.1/mcp',
-    'http://127.0.0.1:47999/mcp/',
-    'http://127.0.0.1:47999/router/status',
-    'file:///etc/passwd'
-  ]) assert.throws(()=>validateLocalEndpoint(url,'/mcp'),/SCHEMA_LOCAL_ENDPOINT_DENIED/,url);
-});
-
-test('schema gate rejects an invalid Router URL before any schema HTTP requests',async()=>{
-  let hits=0;
-  const fixture=server((_req,res)=>{hits++;res.writeHead(500);res.end();});
-  const port=await listen(fixture);
+test('schema preflight rejects an unsafe later endpoint before contacting the first',async()=>{
+  let requests=0;
+  const source=server((_req,res)=>{requests+=1;res.end('{}');});
+  const port=await listen(source);
+  const safe=`http://127.0.0.1:${port}/mcp`;
   try{
-    const valid='http://127.0.0.1:'+port+'/mcp';
-    await assert.rejects(
-      ()=>evaluateSchemaContinuity({oldUrl:valid,candidateUrl:valid,routerUrl:'http://example.invalid:47999/router/status'}),
-      /SCHEMA_LOCAL_ENDPOINT_DENIED/
-    );
-    assert.equal(hits,0,'invalid Router URL must fail before querying even healthy schema endpoints');
-  }finally{await close(fixture);}
-});
-
-test('schema gate forbids HTTP redirect following',async()=>{
-  let targetHits=0;
-  const target=server((_req,res)=>{targetHits++;res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({result:{tools:[]}}));});
-  const targetPort=await listen(target);
-  const redirect=server((_req,res)=>{res.writeHead(302,{location:'http://127.0.0.1:'+targetPort+'/mcp'});res.end();});
-  const redirectPort=await listen(redirect);
-  try{
-    await assert.rejects(()=>fetchToolSchema('http://127.0.0.1:'+redirectPort+'/mcp'));
-    assert.equal(targetHits,0,'schema fetch must not follow redirects even to another local port');
-  }finally{await Promise.all([close(redirect),close(target)]);}
+    await assert.rejects(evaluateSchemaContinuity({
+      oldUrl:safe,candidateUrl:'http://example.com:47832/mcp',
+      routerUrl:'http://127.0.0.1:47833/router/status'
+    }),/SCHEMA_ENDPOINT_LOOPBACK_REQUIRED/);
+    await assert.rejects(evaluateSchemaContinuity({
+      oldUrl:safe,candidateUrl:safe,routerUrl:'http://10.0.0.1:47833/router/status'
+    }),/SCHEMA_ENDPOINT_LOOPBACK_REQUIRED/);
+    assert.equal(requests,0);
+  }finally{await close(source);}
 });

@@ -1,5 +1,6 @@
+import { compileBoundedShellBlockPattern, commandWithinPatternLimit } from './shell-block-regexp-policy.mjs';
 import os from 'node:os';
-import { boundedCommandTimeout } from './command-timeout.mjs';
+import {boundedCommandTimeout} from './command-timeout-limits.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -8,6 +9,7 @@ import {
   realpath, rename, rm, stat, writeFile
 } from 'node:fs/promises';
 import { isWithin } from './security.mjs';
+import { effectivePowerMode } from './effective-power-mode.mjs';
 
 const terminals = new Map();
 let terminalCounter = 1;
@@ -17,8 +19,9 @@ function expandEnv(value) {
 }
 
 function power(ctx) {
-  if (ctx.config.powerMode?.enabled !== true) throw new Error('Power Mode is disabled');
-  return ctx.config.powerMode;
+  const scope = effectivePowerMode(ctx.config, { accessStatus: ctx.accessStatus });
+  if (scope.enabled !== true) throw new Error('Power Mode is disabled');
+  return scope;
 }
 
 function resolveTarget(ctx, userPath, base = ctx.roots[0]) {
@@ -59,8 +62,9 @@ function checkShell(ctx, command) {
   const cfg = power(ctx);
   if (cfg.allowShell !== true) throw new Error('shell execution is disabled');
   if (typeof command !== 'string' || command.trim().length === 0) throw new Error('command is required');
+  if (!commandWithinPatternLimit(command)) throw new Error('SHELL_BLOCK_COMMAND_TOO_LONG');
   for (const raw of cfg.blockedShellPatterns || []) {
-    const pattern = new RegExp(raw, 'i');
+    const pattern = compileBoundedShellBlockPattern(raw);
     if (pattern.test(command)) throw new Error(`command blocked by policy: ${raw}`);
   }
   return command;
@@ -248,7 +252,7 @@ export async function runShell(ctx, input) {
   const info = await stat(cwd);
   if (!info.isDirectory()) throw new Error('cwd is not a directory');
   const cfg = power(ctx);
-  const timeoutMs = boundedCommandTimeout(input.timeoutMs, cfg.maxCommandMs);
+  const timeoutMs = boundedCommandTimeout(input.timeoutMs, cfg.maxCommandMs ?? 300000);
   const outputLimit = Math.max(4096, Math.min(Number(cfg.maxOutputBytes ?? 1048576), 8388608));
   const result = await capture(command, cwd, timeoutMs, outputLimit);
   return { command, cwd, timeoutMs, ...result };
