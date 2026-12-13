@@ -8,6 +8,9 @@ $Source=[IO.Path]::GetFullPath($env:GITHUB_WORKSPACE)
 $Root=Join-Path ([IO.Path]::GetFullPath($env:RUNNER_TEMP)) 'remote-commander-rollback-r173'
 $Install=Join-Path $Root 'INSTALL'
 $Baseline='362375c464948be3001b307650c13fc3353ed05b'
+# CI-only qualified organization source; exact tag is verified by Assert-Head.
+$env:REMOTE_COMMANDER_REPO_URL='https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git'
+$env:RC_R173_CANDIDATE_SHA=$ExpectedCommit
 $OldLocal=[string]$env:LOCALAPPDATA
 $OldRoaming=[string]$env:APPDATA
 $Started=[DateTime]::UtcNow
@@ -42,7 +45,7 @@ function Update([string]$Name,[string]$Sha){
   $stderr=Join-Path $Root ($Name+'.stderr.log')
   if((Test-Path $stdout) -or (Test-Path $stderr)){throw ('R185_NO_BLIND_RERUN_'+$Name)}
   if($Source -match '\s' -or $Install -match '\s'){throw 'R185_UNSAFE_ARGUMENT_PATH_WHITESPACE'}
-  $args=@('-NoLogo','-NoProfile','-NonInteractive','-File',(Join-Path $Source 'auto-update-windows.ps1'),'-InstallDir',$Install,'-SourceRef',$Sha,'-ExpectedCommit',$Sha,'-TargetProfile','default','-Force')
+  $args=@('-NoLogo','-NoProfile','-NonInteractive','-File',(Join-Path $Source 'auto-update-windows.ps1'),'-InstallDir',$Install,'-SourceRef',$Sha,'-ExpectedCommit',$Sha,'-TargetProfile','default','-Force','-EphemeralRollbackQa')
   $updater=Start-Process -FilePath 'pwsh.exe' -ArgumentList $args -NoNewWindow -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr -ErrorAction Stop
   if($null -eq $updater -or $updater.Id -le 0){throw 'R185_UPDATER_PID_UNAVAILABLE'}
   Write-Output ('R185_'+$Name+'_UPDATER_PID='+$updater.Id)
@@ -124,18 +127,21 @@ if((Test-Path -LiteralPath $Root) -or (Test-Path -LiteralPath (Join-Path $OldLoc
 Assert-Head $Source $ExpectedCommit
 if((Get-Content (Join-Path $Source 'package.json') -Raw|ConvertFrom-Json).version -ne '0.10.23'){throw 'R173_CANDIDATE_VERSION'}
 New-Item -ItemType Directory -Path (Join-Path $Root 'STATE'),(Join-Path $Root 'ROAMING') -ErrorAction Stop|Out-Null
-# Historical tag v0.10.20 is no longer advertised on personal Core; fetch
-# the independently verified immutable 0.10.20 SHA. Never recreate a release
-# tag or silently choose a different candidate/rollback baseline.
-& git.exe -c core.autocrlf=false init --quiet $Install
-if($LASTEXITCODE -ne 0){throw 'R173_BASELINE_INIT_FAIL'}
-& git.exe -C $Install remote add origin https://github.com/GOD13emad/ChatGPTRemoteCommander.git
-if($LASTEXITCODE -ne 0){throw 'R173_BASELINE_REMOTE_FAIL'}
-& git.exe -C $Install fetch --quiet --depth 1 --no-tags origin $Baseline
+# The retired historical baseline ref is not recreated. Pin the original
+# baseline SHA and use the same approved CI origin as the candidate source.
+$ciOrigin='https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git'
+if($env:GITHUB_ACTIONS -cne 'true' -or
+   $env:GITHUB_REPOSITORY -cne 'TandemVector-Labs/ChatGPTRemoteCommander-legacy' -or
+   $env:REMOTE_COMMANDER_REPO_URL -cne $ciOrigin){throw 'R173_CI_SOURCE_REPO_DENIED'}
+& git.exe -c core.autocrlf=false init $Install | Out-Host
+if($LASTEXITCODE -ne 0){throw 'R173_INIT_FAIL'}
+& git.exe -C $Install config core.autocrlf false
+if($LASTEXITCODE -ne 0){throw 'R173_GIT_CONFIG_FAIL'}
+& git.exe -C $Install remote add origin $ciOrigin
+if($LASTEXITCODE -ne 0){throw 'R173_REMOTE_FAIL'}
+& git.exe -C $Install fetch --depth 1 --no-tags origin $Baseline | Out-Host
 if($LASTEXITCODE -ne 0){throw 'R173_BASELINE_FETCH_FAIL'}
-$fetched=(& git.exe -C $Install rev-parse FETCH_HEAD).Trim()
-if($LASTEXITCODE -ne 0 -or $fetched -cne $Baseline){throw 'R173_BASELINE_FETCH_SHA_MISMATCH'}
-& git.exe -C $Install -c core.autocrlf=false checkout --quiet --detach FETCH_HEAD
+& git.exe -C $Install checkout --detach $Baseline | Out-Host
 if($LASTEXITCODE -ne 0){throw 'R173_BASELINE_CHECKOUT_FAIL'}
 Assert-Head $Install $Baseline
 $changed=@(git -C $Install status --porcelain --untracked-files=no)
