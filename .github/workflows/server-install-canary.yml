@@ -44,6 +44,15 @@ jobs:
           RC_GITHUB_API_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference='Stop'
+          # QA-only route for this renamed organization repository. Preserve
+          # the production installer default and require the exact head SHA.
+          if ($env:GITHUB_REPOSITORY -ceq 'TandemVector-Labs/ChatGPTRemoteCommander-legacy') {
+            if ($env:RC_SOURCE_REF -cne $env:RC_EXPECTED_COMMIT -or $env:RC_EXPECTED_COMMIT -notmatch '^[0-9a-f]{40}$') { throw 'LEGACY_QA_SOURCE_PIN_REQUIRED' }
+            $env:GIT_CONFIG_COUNT='1'
+            $env:GIT_CONFIG_KEY_0='url.https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git.insteadOf'
+            $env:GIT_CONFIG_VALUE_0='https://github.com/GOD13emad/ChatGPTRemoteCommander.git'
+            Write-Output 'LEGACY_QA_EXACT_ORIGIN: TandemVector-Labs/ChatGPTRemoteCommander-legacy'
+          }
           $script=Join-Path $env:GITHUB_WORKSPACE 'server-install-windows.ps1'
           $expectedVersion=(Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'package.json') -Raw | ConvertFrom-Json).version
           $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -99,6 +108,7 @@ jobs:
           }
 
   linux-clean-container:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -111,6 +121,13 @@ jobs:
         run: |
           set -euo pipefail
           dns_args=()
+          source_args=()
+          # Only this fixed repository receives an alternate QA origin.
+          if [[ "$GITHUB_REPOSITORY" == TandemVector-Labs/ChatGPTRemoteCommander-legacy ]]; then
+            [[ "$RC_SOURCE_REF" == "$RC_EXPECTED_COMMIT" && "$RC_EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ ]] || exit 4
+            source_args+=(-e REMOTE_COMMANDER_REPO_URL=https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git)
+            echo 'LEGACY_QA_EXACT_ORIGIN: TandemVector-Labs/ChatGPTRemoteCommander-legacy'
+          fi
           if ! docker run --rm ubuntu:24.04 bash -lc 'timeout 8s getent ahostsv4 archive.ubuntu.com >/dev/null && timeout 8s getent ahostsv4 security.ubuntu.com >/dev/null'; then
             # Only GitHub-hosted ephemeral Ubuntu. HTTPS DNS bootstraps the
             # public Ubuntu/github/nodejs hostnames; apt signatures remain on.
@@ -123,7 +140,7 @@ jobs:
             docker run --rm "${dns_args[@]}" ubuntu:24.04 bash -lc 'timeout 8s getent ahostsv4 archive.ubuntu.com >/dev/null && timeout 8s getent ahostsv4 security.ubuntu.com >/dev/null'
             echo RC_CI_DOCKER_DOH_UBUNTU_HOSTS_PASS
           fi
-          docker run --rm "${dns_args[@]}"             -e RC_SOURCE_REF="$RC_SOURCE_REF"             -e RC_EXPECTED_COMMIT="$RC_EXPECTED_COMMIT"             -v "$GITHUB_WORKSPACE:/src:ro"             ubuntu:24.04 bash -lc '
+          docker run --rm "${dns_args[@]}" "${source_args[@]}"             -e RC_SOURCE_REF="$RC_SOURCE_REF"             -e RC_EXPECTED_COMMIT="$RC_EXPECTED_COMMIT"             -v "$GITHUB_WORKSPACE:/src:ro"             ubuntu:24.04 bash -lc '
               set -euo pipefail
               # Mirror the Linux CI helper dependency used by the D-Bus/Portal
               # contract tests. This is isolated QA-only setup, not a desktop
