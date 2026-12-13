@@ -6,7 +6,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { startRouter, writeRouterStateAtomic } from '../src/stable-router.mjs';
+import { startRouter, writeRouterStateAtomic, proveObservation } from '../src/stable-router.mjs';
+
+test('Windows owner ACL admits trusted Administrators/SYSTEM-owned paths but not untrusted owners or grants',()=>{
+ const sid='S-1-5-21-1000-2000-3000-1001',name='C:\\ProgramData\\TestOwned\\state.json';
+ const rule=(who,rights)=>({sid:who,rights,access:'Allow'});
+ const base={path:name,currentSid:sid,ownerSid:sid,rules:[rule(sid,2032127),rule('S-1-5-18',2032127)]};
+ assert.doesNotThrow(()=>proveObservation(base,name));
+ for(const ownerSid of ['S-1-5-18','S-1-5-32-544']){
+   assert.doesNotThrow(()=>proveObservation({...base,ownerSid},name));
+ }
+ assert.throws(()=>proveObservation({...base,ownerSid:'S-1-5-32-545'},name),/ROUTER_WINDOWS_ACL_UNPROVEN/);
+ assert.throws(()=>proveObservation({...base,rules:[...base.rules,rule('S-1-5-32-545',3)]},name),/ROUTER_WINDOWS_ACL_UNPROVEN/);
+ assert.throws(()=>proveObservation({...base,rules:[rule('S-1-5-32-544',2032127)]},name),/ROUTER_WINDOWS_ACL_UNPROVEN/);
+});
 
 function temp(){return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'rc-router-')));}
 function listen(server){return new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',()=>resolve(server.address().port));});}

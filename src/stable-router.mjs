@@ -55,14 +55,19 @@ $taskRules=@($taskAcl.GetAccessRules($true,$true,[Security.Principal.SecurityIde
 `;
 
 function failRouterWinAcl() { throw new Error('ROUTER_WINDOWS_ACL_UNPROVEN'); }
-function proveObservation(value, expected) {
+export function proveObservation(value, expected) {
   if(!value||typeof value!=='object'||Array.isArray(value)
     ||Object.keys(value).sort().join(',')!=='currentSid,ownerSid,path,rules'
     ||typeof value.path!=='string'
     ||path.win32.normalize(value.path).toLowerCase()!==path.win32.normalize(expected).toLowerCase()
-    ||!SID.test(value.currentSid)||value.ownerSid!==value.currentSid
+    ||!SID.test(value.currentSid)||!SID.test(value.ownerSid)
     ||!Array.isArray(value.rules)||!value.rules.length||value.rules.length>256) failRouterWinAcl();
   const trusted=new Set([value.currentSid,'S-1-5-18','S-1-5-32-544']);
+  // Elevated Windows tasks can create paths owned by the trusted OS or
+  // Administrators SID. Require an explicit current-caller write ACE and
+  // reject every untrusted write/read grant as before; do not require that
+  // the metadata owner SID equals the caller's individual SID.
+  if(!trusted.has(value.ownerSid)) failRouterWinAcl();
   let ownerRW=false;
   for(const item of value.rules){
     if(!item||Object.keys(item).sort().join(',')!=='access,rights,sid'
