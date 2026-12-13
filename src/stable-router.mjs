@@ -73,12 +73,19 @@ function proveObservation(value, expected) {
   }
   if(!ownerRW) failRouterWinAcl();
 }
+// Cache native DACL proof only while Win32 file identity and change time
+// remain identical. NTFS SetAccessControl changes ctimeNs (negative-tested);
+// any drift triggers fresh OS proof, not an assumed approval.
+const routerWindowsAclProofCache=new Map();
 function assertRouterWindowsPrivateAcl(target,kind) {
   if(process.platform!=='win32') return;
   if(kind!=='file'&&kind!=='directory') failRouterWinAcl();
   const canonical=fs.realpathSync.native(target);
   const before=fs.lstatSync(canonical,{bigint:true});
+  const cacheKey=kind+':'+canonical.toLowerCase();
+  const stamp=st=>[st.dev,st.ino,st.ctimeNs,st.mtimeNs,st.birthtimeNs,st.mode].join(':');
   if(before.isSymbolicLink()||(kind==='file'?!before.isFile()||before.nlink!==1n:!before.isDirectory())) failRouterWinAcl();
+  if(routerWindowsAclProofCache.get(cacheKey)===stamp(before)) return;
   const root=process.env.SystemRoot||process.env.windir||'';
   if(typeof root!=='string'||!path.win32.isAbsolute(root)||root.startsWith('\\\\')
     ||root!==path.win32.normalize(root)||root.length>260) failRouterWinAcl();
@@ -102,8 +109,10 @@ function assertRouterWindowsPrivateAcl(target,kind) {
   try{result=JSON.parse(run.stdout)}catch{failRouterWinAcl()}
   proveObservation(result,canonical);
   const after=fs.lstatSync(canonical,{bigint:true});
-  if(after.dev!==before.dev||after.ino!==before.ino
+  if(after.dev!==before.dev||after.ino!==before.ino||after.ctimeNs!==before.ctimeNs
     ||after.isSymbolicLink()||(kind==='file'?!after.isFile():!after.isDirectory())) failRouterWinAcl();
+  routerWindowsAclProofCache.set(cacheKey,stamp(after));
+  if(routerWindowsAclProofCache.size>256)routerWindowsAclProofCache.delete(routerWindowsAclProofCache.keys().next().value);
 }
 
 function validPort(value) {
