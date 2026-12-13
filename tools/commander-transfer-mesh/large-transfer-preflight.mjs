@@ -30,23 +30,50 @@ export function evaluateLargeTransfer({bytes,freeBytes,pendingBytes=0n,maxSource
 }
 
 function opt(a,k,def){const i=a.indexOf('--'+k);return i<0?def:a[i+1];}
+// Structural owner-local guard: reject aliases before reading out-of-root
+// journal bytes. Same-UID concurrent namespace mutation is outside this scope.
+function safeDirectory(dir){
+ if(!path.isAbsolute(dir))throw Error('PREFLIGHT_STORAGE_UNSAFE');
+ for(let at=dir;;at=path.dirname(at)){
+  const st=fs.lstatSync(at);
+  if(!st.isDirectory()||st.isSymbolicLink())throw Error('PREFLIGHT_STORAGE_UNSAFE');
+  if(path.dirname(at)===at)break;
+ }
+}
+function readScopedRecord(file){
+ safeDirectory(path.dirname(file));
+ const before=fs.lstatSync(file);
+ if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1||before.size<1||before.size>65536)
+  throw Error('PREFLIGHT_RECORD_UNSAFE');
+ const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));
+ try{
+  const live=fs.fstatSync(fd);
+  if(!live.isFile()||live.nlink!==1||live.dev!==before.dev||live.ino!==before.ino||live.size!==before.size)
+   throw Error('PREFLIGHT_RECORD_CHANGED');
+  return JSON.parse(fs.readFileSync(fd,'utf8'));
+ }finally{fs.closeSync(fd);}
+}
 function readJournal(root){
-  let pending=0n,active=0;
-  const jobs=path.join(root,'jobs');
-  if(!fs.existsSync(jobs))return {pending,active};
-  for(const p of fs.readdirSync(jobs,{withFileTypes:true})){
-    if(!p.isDirectory()||!PEERS.has(p.name))continue;
-    for(const j of fs.readdirSync(path.join(jobs,p.name),{withFileTypes:true})){
-      if(!j.name.endsWith('.json'))continue;
-      if(!j.isFile()||j.isSymbolicLink())throw Error('UNSAFE_JOB_RECORD');
-      const v=JSON.parse(fs.readFileSync(path.join(jobs,p.name,j.name),'utf8'));
-      if(!Number.isSafeInteger(v.bytes)||v.bytes<0)throw Error('INVALID_JOB_RECORD');
-      if(['PUBLISHED','CANCELLED'].includes(v.status))continue;
-      pending+=BigInt(v.bytes);
-      if(['QUEUED','COPYING','VERIFYING','CANCEL_REQUESTED'].includes(v.status))active++;
-    }
+ let pending=0n,active=0;
+ const jobs=path.join(root,'jobs');
+ try{fs.lstatSync(jobs);}catch(e){if(e?.code==='ENOENT')return {pending,active};throw e;}
+ safeDirectory(jobs);
+ for(const p of fs.readdirSync(jobs,{withFileTypes:true})){
+  if(!PEERS.has(p.name))continue;
+  if(!p.isDirectory()||p.isSymbolicLink())throw Error('PREFLIGHT_STORAGE_UNSAFE');
+  const peerJobs=path.join(jobs,p.name);
+  safeDirectory(peerJobs);
+  for(const j of fs.readdirSync(peerJobs,{withFileTypes:true})){
+   if(!j.name.endsWith('.json'))continue;
+   if(!j.isFile()||j.isSymbolicLink())throw Error('PREFLIGHT_RECORD_UNSAFE');
+   const v=readScopedRecord(path.join(peerJobs,j.name));
+   if(!Number.isSafeInteger(v.bytes)||v.bytes<0)throw Error('INVALID_JOB_RECORD');
+   if(['PUBLISHED','CANCELLED'].includes(v.status))continue;
+   pending+=BigInt(v.bytes);
+   if(['QUEUED','COPYING','VERIFYING','CANCEL_REQUESTED'].includes(v.status))active++;
   }
-  return {pending,active};
+ }
+ return {pending,active};
 }
 // The caller-selected transfer root is data, NEVER a source of executable code.
 // Check deployed worker bytes against this command's trusted bundled sibling,
@@ -97,7 +124,8 @@ function main(){
  const role=opt(argv,'role','send'),peer=opt(argv,'peer'),num=opt(argv,'bytes',TEN_GIB.toString());
  if(!PEERS.has(peer)||!fs.existsSync(root)||!/^[1-9][0-9]*$/.test(num))throw Error('INVALID_PREFLIGHT_ARGUMENTS');
  const bytes=BigInt(num);
- const alias=JSON.parse(fs.readFileSync(path.join(root,'node.json'),'utf8')).alias;
+ safeDirectory(root);
+ const alias=readScopedRecord(path.join(root,'node.json')).alias;
  if(!PEERS.has(alias)||alias===peer)throw Error('PREFLIGHT_PEER_IDENTITY_INVALID');
  const stat=fs.statfsSync(root,{bigint:true}),j=readJournal(root);
  const configMax=BigInt(opt(argv,'max-source-bytes',(16n*G).toString()));
