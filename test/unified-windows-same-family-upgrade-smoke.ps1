@@ -28,7 +28,10 @@ if($old.FullName -ceq $new.FullName -or
 }
 $oldHash=(Get-FileHash $old.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
 $newHash=(Get-FileHash $new.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-if($oldHash -cne '57c0d5f895b0b051857af03a8196ba968866a64637adb024cd4b261fbc5e5272' -or
+# Immutable original run 44910083231, source d7b1251f8d6c8ce48bca675bc624d5c7643b33ae,
+# artifact 16082386027; actual uploaded .exe SHA256 verified against both
+# the 2026-12-07 hosted build log and the unexpired artifact's streamed bytes.
+if($oldHash -cne '2b9ee761fd8f54b2249a87048e3eecab274b65625b8063296cf3f632ca6e28b7' -or
  $newHash -eq $oldHash){throw 'RC012_NSIS_SOURCE_BYTES_UNVERIFIED'}
 $install=Join-Path $env:LOCALAPPDATA 'Programs\remote-commander-unified'
 $exe=Join-Path $install 'Remote Commander.exe'
