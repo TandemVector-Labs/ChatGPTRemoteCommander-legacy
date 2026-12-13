@@ -11,49 +11,31 @@ const DEFAULT_TIMEOUT_MS = 5000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 export function validateEndpoint(value) {
-  if (typeof value !== 'string' || value.length > 256 || value.includes('\\')) {
-    throw new Error('doctor endpoint must use a canonical URL');
-  }
   const url = new URL(value);
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('doctor endpoint must use http or https');
   if (url.username || url.password) throw new Error('doctor endpoint must not contain credentials');
   if (url.search || url.hash) throw new Error('doctor endpoint must not contain query or fragment');
-  if (!['127.0.0.1', '[::1]'].includes(url.hostname)) {
-    throw new Error('doctor endpoint must be numeric loopback-only');
+  const host = url.hostname.toLowerCase();
+  if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) {
+    throw new Error('doctor endpoint must be loopback-only');
   }
-  if (url.protocol !== 'http:') throw new Error('doctor endpoint must use http');
   if (url.pathname !== '/mcp') throw new Error('doctor endpoint path must be exactly /mcp');
-  const port = Number(url.port);
-  if (!Number.isSafeInteger(port) || port < 1024 || port > 65535) {
-    throw new Error('doctor endpoint must include a nonprivileged explicit port');
+  if (!url.port || !Number.isSafeInteger(Number(url.port)) ||
+    Number(url.port) < 1 || Number(url.port) > 65535) {
+    throw new Error('doctor endpoint must include an explicit port');
   }
-  if (url.href !== value) throw new Error('doctor endpoint must use a canonical URL');
-  return url;
-}
-
-function validateRequestTarget(value) {
-  const url = value instanceof URL ? value : new URL(value);
-  if (url.pathname !== '/mcp' && url.pathname !== '/health') {
-    throw new Error('doctor request target must be /mcp or /health');
-  }
-  const base = validateEndpoint(url.origin + '/mcp');
-  if (url.href !== base.origin + url.pathname) {
-    throw new Error('doctor request target must be canonical');
-  }
-  return url.href;
-}
-
-function validateTimeout(value) {
-  if (!Number.isSafeInteger(value) || value < 500 || value > 30000) {
-    throw new Error('--timeout-ms must be an integer between 500 and 30000');
-  }
-  return value;
+  const scheme = url.protocol === 'http:' ? 'http' : 'https';
+  const pinnedHost = host === '127.0.0.1' ? '127.0.0.1'
+    : host === 'localhost' ? 'localhost' : '[::1]';
+  return new URL(scheme + '://' + pinnedHost + ':' + Number(url.port) + '/mcp');
 }
 
 export function parseArgs(argv) {
-  const out = { endpoint: DEFAULT_ENDPOINT, expectedDevice: null, expectedVersion: null, configPath: null, json: false, timeoutMs: DEFAULT_TIMEOUT_MS };
+  const out = { endpoint: DEFAULT_ENDPOINT, expectedDevice: null, expectedVersion: null, configPath: null, json: false, expectAnonymousQuarantine: false, timeoutMs: DEFAULT_TIMEOUT_MS };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--json') out.json = true;
+    else if (arg === '--expect-anonymous-quarantine') out.expectAnonymousQuarantine = true;
     else if (arg === '--url') out.endpoint = argv[++i];
     else if (arg === '--expected-device') out.expectedDevice = argv[++i];
     else if (arg === '--expected-version') out.expectedVersion = argv[++i];
@@ -61,49 +43,26 @@ export function parseArgs(argv) {
     else if (arg === '--timeout-ms') out.timeoutMs = Number(argv[++i]);
     else throw new Error(`unknown argument: ${arg}`);
   }
-  out.timeoutMs = validateTimeout(out.timeoutMs);
-    validateEndpoint(out.endpoint);
+  if (!Number.isInteger(out.timeoutMs) || out.timeoutMs < 500 || out.timeoutMs > 30000) {
+    throw new Error('--timeout-ms must be an integer between 500 and 30000');
+  }
+  validateEndpoint(out.endpoint);
   return out;
 }
 
 async function readBounded(response) {
   const declared = Number(response.headers.get('content-length') || 0);
-  if (declared > MAX_RESPONSE_BYTES) {
-    await response.body?.cancel().catch(() => {});
-    throw new Error('response too large');
-  }
-  if (!response.body) return '';
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let total = 0;
-  let text = '';
-  let complete = false;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        complete = true;
-        break;
-      }
-      total += value.byteLength;
-      if (total > MAX_RESPONSE_BYTES) throw new Error('response too large');
-      text += decoder.decode(value, { stream: true });
-    }
-    text += decoder.decode();
-    if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) throw new Error('response too large');
-    return text;
-  } finally {
-    if (!complete) await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
+  if (declared > MAX_RESPONSE_BYTES) throw new Error('response too large');
+  const text = await response.text();
+  if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) throw new Error('response too large');
+  return text;
 }
 
 async function requestJson(url, init, timeoutMs) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), validateTimeout(timeoutMs));
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const target = validateRequestTarget(url);
-    const response = await fetch(target, { ...init, signal: controller.signal, redirect: 'error' });
+    const response = await fetch(url, { ...init, signal: controller.signal, redirect: 'error' });
     const text = await readBounded(response);
     if (!response.ok) throw new Error(`HTTP ${response.status}: ${text.slice(0, 300)}`);
     return text ? JSON.parse(text) : null;
@@ -131,6 +90,18 @@ async function toolCall(endpoint, name, args, timeoutMs, id) {
   return result?.structuredContent ?? result;
 }
 
+function isExactTrustedTransportDenial(error) {
+  const prefix = 'HTTP 403: ';
+  if (!(error instanceof Error) || !error.message.startsWith(prefix)) return false;
+  try {
+    const body = JSON.parse(error.message.slice(prefix.length));
+    return body && typeof body === 'object' && !Array.isArray(body) &&
+      Object.keys(body).length === 1 && body.error === 'trusted_transport_required';
+  } catch {
+    return false;
+  }
+}
+
 async function fileSha256(filePath) {
   const data = await readFile(filePath);
   return createHash('sha256').update(data).digest('hex');
@@ -140,9 +111,10 @@ export async function runDoctor(options = {}) {
   const pkg = JSON.parse(await readFile(packagePath, 'utf8'));
   const endpoint = validateEndpoint(options.endpoint || DEFAULT_ENDPOINT);
   const expectedVersion = options.expectedVersion || pkg.version;
-  const timeoutMs = validateTimeout(options.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : options.timeoutMs);
+  const timeoutMs = options.timeoutMs || DEFAULT_TIMEOUT_MS;
   const checks = [];
   const warnings = [];
+  const quarantineOnly = options.expectAnonymousQuarantine === true;
   let id = 1;
 
   const health = new URL(endpoint.href);
@@ -160,9 +132,15 @@ export async function runDoctor(options = {}) {
   let status = null;
   try {
     status = await toolCall(endpoint, 'system_status', {}, timeoutMs, id++);
-    checks.push({ name: 'system_status', ok: true, detail: `${status?.deviceName || 'unknown'} / ${status?.version || 'unknown'}` });
+    if (quarantineOnly) {
+      status = null;
+      checks.push({ name: 'system_status', ok: false, detail: 'anonymous tool unexpectedly accepted' });
+    } else {
+      checks.push({ name: 'system_status', ok: true, detail: `${status?.deviceName || 'unknown'} / ${status?.version || 'unknown'}` });
+    }
   } catch (error) {
-    checks.push({ name: 'system_status', ok: false, detail: error.message });
+    const denied = quarantineOnly && isExactTrustedTransportDenial(error);
+    checks.push({ name: 'system_status', ok: denied, detail: denied ? 'HTTP 403 trusted_transport_required' : error.message });
   }
 
   let toolNames = [];
@@ -171,9 +149,15 @@ export async function runDoctor(options = {}) {
     toolNames = Array.isArray(listed?.tools) ? listed.tools.map((tool) => tool.name) : [];
     const required = ['system_status', 'list_directory', 'read_text', 'write_text', 'run_project_command'];
     const missing = required.filter((name) => !toolNames.includes(name));
-    checks.push({ name: 'tools/list', ok: missing.length === 0, detail: missing.length ? `missing: ${missing.join(', ')}` : `${toolNames.length} tools` });
+    if (quarantineOnly) {
+      toolNames = [];
+      checks.push({ name: 'tools/list', ok: false, detail: 'anonymous tool list unexpectedly accepted' });
+    } else {
+      checks.push({ name: 'tools/list', ok: missing.length === 0, detail: missing.length ? `missing: ${missing.join(', ')}` : `${toolNames.length} tools` });
+    }
   } catch (error) {
-    checks.push({ name: 'tools/list', ok: false, detail: error.message });
+    const denied = quarantineOnly && isExactTrustedTransportDenial(error);
+    checks.push({ name: 'tools/list', ok: denied, detail: denied ? 'HTTP 403 trusted_transport_required' : error.message });
   }
 
   if (status) {
@@ -194,6 +178,7 @@ export async function runDoctor(options = {}) {
   const failures = checks.filter((check) => !check.ok);
   return {
     ok: failures.length === 0,
+    qualificationScope: quarantineOnly ? 'ANONYMOUS_QUARANTINE_ONLY' : 'LEGACY_DOCTOR',
     expected: { version: expectedVersion, device: options.expectedDevice || null },
     active: status ? {
       version: status.version ?? null,
@@ -215,7 +200,7 @@ function printHuman(report) {
     console.log(`${check.ok ? 'PASS' : 'FAIL'}  ${check.name}: ${check.detail}`);
   }
   for (const warning of report.warnings) console.log(`WARN  ${warning}`);
-  console.log(report.ok ? 'REMOTE_COMMANDER_DOCTOR_PASS' : 'REMOTE_COMMANDER_DOCTOR_FAIL');
+  console.log(report.ok ? (report.qualificationScope === 'ANONYMOUS_QUARANTINE_ONLY' ? 'REMOTE_COMMANDER_QUARANTINE_ONLY_PASS' : 'REMOTE_COMMANDER_DOCTOR_PASS') : 'REMOTE_COMMANDER_DOCTOR_FAIL');
 }
 
 async function main() {

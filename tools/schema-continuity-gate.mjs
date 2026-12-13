@@ -14,67 +14,31 @@ export function canonicalToolSchema(tools){
 export function hashToolSchema(tools){
   return createHash('sha256').update(JSON.stringify(canonicalToolSchema(tools))).digest('hex');
 }
-// This updater gate inspects only Commander-owned loopback MCP/Router endpoints.
-// Validate all endpoints before the first network request, even on no-op paths.
-export function validateLocalEndpoint(value,pathname){
-  if(typeof value!=='string'||value.length>256||value.includes('\\'))throw new Error('SCHEMA_LOCAL_ENDPOINT_DENIED');
-  let url;
-  try{url=new URL(value);}catch{throw new Error('SCHEMA_LOCAL_ENDPOINT_DENIED');}
-  const port=Number(url.port);
-  if(url.protocol!=='http:'||!['127.0.0.1','[::1]'].includes(url.hostname)
-    ||!Number.isSafeInteger(port)||port<1024||port>65535
-    ||url.username||url.password||url.search||url.hash
-    ||url.pathname!==pathname||value!==url.href){
-    throw new Error('SCHEMA_LOCAL_ENDPOINT_DENIED');
-  }
-  return url.href;
-}
-const MAX_SCHEMA_RESPONSE_BYTES=8*1024*1024;
-// Bound both declared and chunked loopback preflight responses before JSON parsing.
-async function readBoundedJson(response){
-  const length=response.headers.get('content-length');
-  if(length!==null){
-    const bytes=Number(length);
-    if(!/^\d+$/.test(length)||!Number.isSafeInteger(bytes)){
-      await response.body?.cancel().catch(()=>{});
-      throw new Error('SCHEMA_RESPONSE_LENGTH_INVALID');
-    }
-    if(bytes>MAX_SCHEMA_RESPONSE_BYTES){
-      await response.body?.cancel().catch(()=>{});
-      throw new Error('SCHEMA_RESPONSE_TOO_LARGE');
-    }
-  }
-  if(!response.body)throw new Error('SCHEMA_RESPONSE_EMPTY');
-  const reader=response.body.getReader();
-  const decoder=new TextDecoder('utf-8',{fatal:true});
-  let bytes=0;
-  let json='';
-  let complete=false;
-  try{
-    while(true){
-      const {done,value}=await reader.read();
-      if(done){complete=true;break;}
-      bytes+=value.byteLength;
-      if(bytes>MAX_SCHEMA_RESPONSE_BYTES)throw new Error('SCHEMA_RESPONSE_TOO_LARGE');
-      json+=decoder.decode(value,{stream:true});
-    }
-    json+=decoder.decode();
-    return JSON.parse(json);
-  }finally{
-    if(!complete)await reader.cancel().catch(()=>{});
-    reader.releaseLock();
-  }
+export function validateLocalSchemaEndpoint(value,role=null){
+  if(typeof value!=='string'||value.length>256)throw new Error('SCHEMA_ENDPOINT_INVALID');
+  let u;
+  try{u=new URL(value);}catch{throw new Error('SCHEMA_ENDPOINT_INVALID');}
+  if(u.protocol!=='http:'||!['127.0.0.1','localhost','[::1]'].includes(u.hostname)
+    ||u.username||u.password||u.search||u.hash
+    ||!Number.isSafeInteger(Number(u.port))||Number(u.port)<1||Number(u.port)>65535
+    ||!['/mcp','/router/status'].includes(u.pathname)
+    ||(role==='mcp'&&u.pathname!=='/mcp')
+    ||(role==='router'&&u.pathname!=='/router/status'))
+    throw new Error('SCHEMA_ENDPOINT_LOOPBACK_REQUIRED');
+  // Rebuild the outbound URL using only enumerated host/path literals;
+  // do not forward an untrusted caller URL as the fetch destination.
+  const pinnedHost=u.hostname==='127.0.0.1'?'127.0.0.1'
+    :u.hostname==='localhost'?'localhost':'[::1]';
+  const pinnedPath=u.pathname==='/mcp'?'/mcp':'/router/status';
+  return `http://${pinnedHost}:${Number(u.port)}${pinnedPath}`;
 }
 async function fetchJson(url,options){
-  const r=await fetch(url,{...options,redirect:'error',signal:AbortSignal.timeout(5000)});
-  if(!r.ok){
-    await r.body?.cancel().catch(()=>{});
-    throw new Error('SCHEMA_HTTP_'+r.status);
-  }
-  return readBoundedJson(r);
+  const safeUrl=validateLocalSchemaEndpoint(url);
+  const r=await fetch(safeUrl,{...options,redirect:'error',signal:AbortSignal.timeout(5000)});
+  if(!r.ok)throw new Error('SCHEMA_HTTP_'+r.status);
+  return r.json();
 }
 export async function fetchToolSchema(url){
-  url=validateLocalEndpoint(url,'/mcp');
   const body=await fetchJson(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{}})});
   if(!Array.isArray(body?.result?.tools))throw new Error('SCHEMA_TOOLS_LIST_INVALID');
   return body.result.tools;
@@ -158,9 +122,9 @@ export function classifyToolSchemaCompatibility(oldTools,candidateTools){
   return {compatible:reasons.length===0,reasons:reasons.slice(0,64)};
 }
 export async function evaluateSchemaContinuity({oldUrl,candidateUrl,routerUrl}){
-  oldUrl=validateLocalEndpoint(oldUrl,'/mcp');
-  candidateUrl=validateLocalEndpoint(candidateUrl,'/mcp');
-  routerUrl=validateLocalEndpoint(routerUrl,'/router/status');
+  oldUrl=validateLocalSchemaEndpoint(oldUrl,'mcp');
+  candidateUrl=validateLocalSchemaEndpoint(candidateUrl,'mcp');
+  routerUrl=validateLocalSchemaEndpoint(routerUrl,'router');
   const [oldTools,candidateTools]=await Promise.all([fetchToolSchema(oldUrl),fetchToolSchema(candidateUrl)]);
   const oldHash=hashToolSchema(oldTools),candidateHash=hashToolSchema(candidateTools);
   if(oldHash===candidateHash)return {ok:true,changed:false,backwardCompatible:true,oldHash,candidateHash,decision:'UNCHANGED_SCHEMA'};

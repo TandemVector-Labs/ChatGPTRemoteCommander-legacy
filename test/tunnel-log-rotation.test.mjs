@@ -76,6 +76,25 @@ function run(args, options = {}) {
   });
 }
 
+test('tunnel wrapper rejects PATH-selected child before any process or log creation', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'rc-tunnel-path-guard-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'out.log'), status = path.join(dir, 'status.json');
+  const marker = path.join(dir, 'should-not-execute.txt');
+  const executableName = path.basename(process.execPath);
+  const fixtureCode = 'require("node:fs").writeFileSync(process.argv[1],"UNEXPECTED_CHILD_START")';
+  const result = await run([
+    runner, '--log-file', log, '--status-file', status, '--',
+    executableName, '-e', fixtureCode, marker
+  ], { env: { ...process.env,
+    PATH: path.dirname(process.execPath) + path.delimiter + (process.env.PATH ?? '') } });
+  assert.notEqual(result.code, 0, 'ambient PATH child must fail closed');
+  assert.match(result.stderr, /TUNNEL_CHILD_ABSOLUTE_PATH_REQUIRED/);
+  assert.equal(fs.existsSync(marker), false, 'PATH child must never start');
+  assert.equal(fs.existsSync(log), false, 'invalid configuration must not write an output log');
+  assert.equal(fs.existsSync(status), false, 'invalid configuration must not write a status file');
+});
+
 test('tunnel log runner rotates without restarting child and preserves the complete stream', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'rc-tunnel-log-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -164,4 +183,26 @@ test('binary failure diagnostics stay bounded while rejecting a one-byte mutatio
   const expected=Buffer.alloc(1048576,65),actual=Buffer.from(expected);actual[524288]=66;
   assert.throws(()=>assertBytesEqual(actual,expected,'injected mismatch'),error=>error.code==='ERR_ASSERTION'&&error.message.length<512&&JSON.parse(error.message).firstMismatch===524288);
   assertBytesEqual(expected,Buffer.from(expected),'identical');
+});
+
+
+test('child never inherits wrapper API key variables', async t => {
+  const dir=await mkdtemp(path.join(os.tmpdir(),'rc-tunnel-env-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const log=path.join(dir,'out.log'),status=path.join(dir,'status.json');
+  const childScript=[
+    "const inherited=['CONTROL_PLANE_API_KEY','OPENAI_API_KEY'].some(k=>Object.hasOwn(process.env,k));",
+    "process.stdout.write(inherited?'INHERITED\\n':'SCRUBBED\\n');"
+  ].join('');
+  const result=await run([
+    runner,'--log-file',log,'--status-file',status,'--',
+    process.execPath,'-e',childScript
+  ],{
+    env:{...process.env,
+      CONTROL_PLANE_API_KEY:'test-only-dummy-control-key',
+      OPENAI_API_KEY:'test-only-dummy-openai-key'}
+  });
+  assert.equal(result.code,0,result.stderr);
+  assert.equal((await readFile(log,'utf8')).trim(),'SCRUBBED');
+  assert.equal(JSON.parse(await readFile(status,'utf8')).terminalReason,'CHILD_EXIT');
 });

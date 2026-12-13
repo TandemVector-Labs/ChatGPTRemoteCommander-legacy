@@ -1,11 +1,35 @@
+import './browser-script-literal-security.test.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createBrowserController } from '../src/browser-tools.mjs';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+
+test('Chromium auto-discovery ignores untrusted PATH while preserving explicit owner-selected executable', {skip:process.platform!=='linux'},()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rc-chrome-path-'));
+ try{
+  for(const name of ['google-chrome','google-chrome-stable','chromium','chromium-browser','microsoft-edge','msedge'])
+   fs.writeFileSync(path.join(dir,name),'#!/bin/sh\nexit 37\n',{mode:0o755});
+  const helper=path.resolve('tools/browser-control.mjs');
+  const probe=executable=>spawnSync(process.execPath,[helper],{
+    input:JSON.stringify({action:'status',...(executable?{executable}:{})}),encoding:'utf8',
+    timeout:10000,windowsHide:true,shell:false,
+    env:{...process.env,PATH:dir+path.delimiter+(process.env.PATH??'')}
+  });
+  const autodetected=probe();
+  assert.equal(autodetected.status,0,autodetected.stderr||autodetected.stdout);
+  const state=JSON.parse(autodetected.stdout);
+  assert.notEqual(state.executable,path.join(dir,'google-chrome'),'PATH is not browser authorization');
+  const explicit=probe(path.join(dir,'google-chrome'));
+  assert.equal(explicit.status,0,explicit.stderr||explicit.stdout);
+  assert.equal(JSON.parse(explicit.stdout).executable,path.join(dir,'google-chrome'),
+    'explicit trusted config route remains available to owner');
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
 
 const config=()=>({instance:{profile:'default'},powerMode:{enabled:true,browserControl:{
  enabled:true,allowNavigate:true,allowInput:true,allowScreenshot:true,allowForegroundFallback:true,
@@ -194,19 +218,19 @@ test('TTL expiry during an in-flight mutation closes the helper after that one e
 // Owned Browser R3 is not production-wired. JSON executable input is untrusted.
 const r3Helper=fileURLToPath(new URL('../experimental/owned-browser-r3/tools/browser-control.mjs',import.meta.url));
 function fixtureExecutableRequest(action, executable, options={}){
- const root=mkdtempSync(join(tmpdir(),'tvl-r3-exec-policy-test-'));
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'tvl-r3-exec-policy-test-'));
  try{
-   const profiles=join(root,'profiles');mkdirSync(profiles,{mode:0o700});
-   if(options.shadow)writeFileSync(join(root,process.platform==='win32'?'chrome.exe':'chromium'),'not a browser');
+   const profiles=path.join(root,'profiles');fs.mkdirSync(profiles,{mode:0o700});
+   if(options.shadow)fs.writeFileSync(path.join(root,process.platform==='win32'?'chrome.exe':'chromium'),'not a browser');
    const env={...process.env,SBL_PROFILE_ROOT:profiles,
      SBL_TRUSTED_BROWSER_EXECUTABLE:options.pin??'',
-     PATH:options.shadow?root+delimiter+(process.env.PATH??''):process.env.PATH};
-   const req={action,isolated:true,headless:true,profileDir:join(profiles,'qa')};
+     PATH:options.shadow?root+path.delimiter+(process.env.PATH??''):process.env.PATH};
+   const req={action,isolated:true,headless:true,profileDir:path.join(profiles,'qa')};
    if(executable!==undefined)req.executable=executable;
    const p=spawnSync(process.execPath,[r3Helper],{input:JSON.stringify(req),encoding:'utf8',env,timeout:6000});
    assert.equal(p.error,undefined,String(p.error??''));assert.equal(p.status,0,p.stderr);
    return JSON.parse(p.stdout.trim());
- }finally{rmSync(root,{recursive:true,force:true});}
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
 }
 test('R3 fixture refuses existing executable supplied only by untrusted JSON',()=>{
  const r=fixtureExecutableRequest('start',process.execPath);

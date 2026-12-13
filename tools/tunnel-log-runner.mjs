@@ -47,6 +47,13 @@ function parse(argv) {
     fail('--max-files must be an integer between 1 and 10');
   }
   if (out.child.length < 2) fail('child executable and arguments are required after --');
+  // The managed branch has stronger SHA and identity guards below. Even
+  // generic owner-local log captures must never search PATH for a child:
+  // a modified shell/installer environment could otherwise select a
+  // different executable without changing the recorded argument vector.
+  if (typeof out.child[0] !== 'string' || !path.isAbsolute(out.child[0])
+      || out.child[0].includes('\\0'))
+    fail('TUNNEL_CHILD_ABSOLUTE_PATH_REQUIRED');
   return out;
 }
 
@@ -232,10 +239,6 @@ child = spawn(exe, args, {
   windowsHide: true,
   env: childEnv
 });
-delete process.env.CONTROL_PLANE_API_KEY;
-delete process.env.OPENAI_API_KEY;
-delete childEnv.CONTROL_PLANE_API_KEY;
-delete childEnv.OPENAI_API_KEY;
 writeStatus(true, { lastRotationReason: rotations ? 'startup-legacy-oversize' : null });
 
 child.stdout.on('data', writeChunk);
