@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const MAX_BODY = 16 * 1024 * 1024;
@@ -30,6 +31,81 @@ const ROUTER_SOURCE_FILE = fileURLToPath(import.meta.url);
 const ROUTER_SOURCE_SHA256 = createHash('sha256').update(fs.readFileSync(ROUTER_SOURCE_FILE)).digest('hex');
 
 function fail(code) { throw new Error(code); }
+
+// Native Windows DACL admission based on the repository's existing
+// experimental/companion-v01/src/companion-private-directory.mjs design.
+// Read-only. Fail closed; never rewrite owner ACLs or invoke elevation.
+
+const SID=/^S-1-[0-9]+(?:-[0-9]+)+$/;
+const aclScript=String.raw`
+$ProgressPreference='SilentlyContinue'
+$ErrorActionPreference='Stop'
+$taskPath=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:RC_ROUTER_ACL_PATH_B64))
+$taskKind=$env:RC_ROUTER_ACL_KIND
+$taskItem=Get-Item -LiteralPath $taskPath -Force
+if($taskItem.PSIsContainer -ne ($taskKind -eq 'directory') -or
+  ($taskItem.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Type'}
+$taskAcl=if($taskKind -eq 'directory'){([IO.DirectoryInfo]::new($taskItem.FullName)).GetAccessControl()}else{([IO.FileInfo]::new($taskItem.FullName)).GetAccessControl()}
+$taskOwner=$taskAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+$taskSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$taskRules=@($taskAcl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | ForEach-Object {
+  @{sid=$_.IdentityReference.Value;access=$_.AccessControlType.ToString();rights=[int64]$_.FileSystemRights}
+})
+@{path=$taskItem.FullName;ownerSid=$taskOwner;currentSid=$taskSid;rules=$taskRules} | ConvertTo-Json -Depth 5 -Compress
+`;
+
+function failRouterWinAcl() { throw new Error('ROUTER_WINDOWS_ACL_UNPROVEN'); }
+function proveObservation(value, expected) {
+  if(!value||typeof value!=='object'||Array.isArray(value)
+    ||Object.keys(value).sort().join(',')!=='currentSid,ownerSid,path,rules'
+    ||typeof value.path!=='string'
+    ||path.win32.normalize(value.path).toLowerCase()!==path.win32.normalize(expected).toLowerCase()
+    ||!SID.test(value.currentSid)||value.ownerSid!==value.currentSid
+    ||!Array.isArray(value.rules)||!value.rules.length||value.rules.length>256) failRouterWinAcl();
+  const trusted=new Set([value.currentSid,'S-1-5-18','S-1-5-32-544']);
+  let ownerRW=false;
+  for(const item of value.rules){
+    if(!item||Object.keys(item).sort().join(',')!=='access,rights,sid'
+      ||!SID.test(item.sid)||!['Allow','Deny'].includes(item.access)
+      ||!Number.isSafeInteger(item.rights)||item.rights<0) failRouterWinAcl();
+    if(item.access==='Allow'&&item.rights>0&&!trusted.has(item.sid)) failRouterWinAcl();
+    if(item.access==='Allow'&&item.sid===value.currentSid&&(item.rights&3)===3) ownerRW=true;
+  }
+  if(!ownerRW) failRouterWinAcl();
+}
+function assertRouterWindowsPrivateAcl(target,kind) {
+  if(process.platform!=='win32') return;
+  if(kind!=='file'&&kind!=='directory') failRouterWinAcl();
+  const canonical=fs.realpathSync.native(target);
+  const before=fs.lstatSync(canonical,{bigint:true});
+  if(before.isSymbolicLink()||(kind==='file'?!before.isFile()||before.nlink!==1n:!before.isDirectory())) failRouterWinAcl();
+  const root=process.env.SystemRoot||process.env.windir||'';
+  if(typeof root!=='string'||!path.win32.isAbsolute(root)||root.startsWith('\\\\')
+    ||root!==path.win32.normalize(root)||root.length>260) failRouterWinAcl();
+  const exe=path.win32.join(root,'System32','WindowsPowerShell','v1.0','powershell.exe');
+  for(const segment of [
+    path.win32.join(root,'System32'),
+    path.win32.join(root,'System32','WindowsPowerShell'),
+    path.win32.join(root,'System32','WindowsPowerShell','v1.0'),exe
+  ]){
+    const st=fs.lstatSync(segment);
+    if(st.isSymbolicLink()||(segment===exe?!st.isFile():!st.isDirectory())) failRouterWinAcl();
+  }
+  const run=spawnSync(exe,['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',
+    Buffer.from(aclScript,'utf16le').toString('base64')],{
+    env:{...process.env,RC_ROUTER_ACL_PATH_B64:Buffer.from(canonical,'utf8').toString('base64'),
+      RC_ROUTER_ACL_KIND:kind},
+    shell:false,windowsHide:true,encoding:'utf8',timeout:6500,maxBuffer:65536
+  });
+  if(run.error||run.signal||run.status!==0||!run.stdout||run.stderr?.trim()) failRouterWinAcl();
+  let result;
+  try{result=JSON.parse(run.stdout)}catch{failRouterWinAcl()}
+  proveObservation(result,canonical);
+  const after=fs.lstatSync(canonical,{bigint:true});
+  if(after.dev!==before.dev||after.ino!==before.ino
+    ||after.isSymbolicLink()||(kind==='file'?!after.isFile():!after.isDirectory())) failRouterWinAcl();
+}
+
 function validPort(value) {
   const n=Number(value);
   if(!Number.isSafeInteger(n)||n<1024||n>65535) fail('ROUTER_INVALID_PORT');
@@ -111,6 +187,7 @@ function assertTrustedRouterWriteAncestors(dir) {
 function withRouterStateWriteLock(file,action) {
   const dir=path.dirname(file);
   assertTrustedRouterWriteAncestors(dir);
+  if(process.platform==='win32') assertRouterWindowsPrivateAcl(dir,'directory');
   // Persistent local protocol migration fence. Older Routers use 'wx' on
   // this exact .write-lock pathname. An owner-private DIRECTORY makes that
   // old open fail atomically while new/new writers serialize on SQLite.
@@ -125,6 +202,7 @@ function withRouterStateWriteLock(file,action) {
     ||(process.platform!=='win32'
       && (originalFence.uid!==process.getuid()||(originalFence.mode&0o077)!==0)))
     fail('ROUTER_STATE_WRITE_LOCKED');
+  if(process.platform==='win32') assertRouterWindowsPrivateAcl(legacyFence,'directory');
   const lock=file+'.write-lock.sqlite';
   if(!fs.existsSync(lock)){
     let fd;
@@ -136,6 +214,7 @@ function withRouterStateWriteLock(file,action) {
   }
   if(localFile(file)!==file) fail('ROUTER_LOCAL_FILE_REQUIRED');
   localFile(lock);
+  if(process.platform==='win32') assertRouterWindowsPrivateAcl(lock,'file');
   assertTrustedRouterWriteAncestors(dir);
   const original=fs.lstatSync(lock);
   if(!original.isFile()||original.nlink!==1

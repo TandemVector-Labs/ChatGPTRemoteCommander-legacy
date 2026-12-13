@@ -480,3 +480,44 @@ test('Router rejects unknown legacy directory fence and never deletes it',()=>{
    assert.equal(fs.existsSync(file),false);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+test('Router Windows native DACL denies broad parent and modified migration fence', {skip:process.platform!=='win32'},()=>{
+ const root=temp(),safe=path.join(root,'safe'),broad=path.join(root,'broad');
+ const state=g=>({schema:1,profile:'qa',generation:g,active:{port:41001,version:'qa',commit:'a'.repeat(40),configSha256:'b'.repeat(64)}});
+ const ps=path.win32.join(process.env.SystemRoot||process.env.windir,'System32','WindowsPowerShell','v1.0','powershell.exe');
+ const poison=String.raw`
+$ProgressPreference='SilentlyContinue'
+$ErrorActionPreference='Stop'
+$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:RC_TEST_TEMP_PATH_B64))
+$info=[IO.DirectoryInfo]::new($p)
+$acl=$info.GetAccessControl()
+$sid=[Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+$rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::WriteData,[Security.AccessControl.AccessControlType]::Allow)
+$acl.AddAccessRule($rule)
+$info.SetAccessControl($acl)
+$after=$info.GetAccessControl()
+if(-not (@($after.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])|Where-Object{$_.IdentityReference.Value -eq 'S-1-1-0' -and $_.AccessControlType -eq 'Allow'}).Count)){throw 'ACL_NEGATIVE_NOT_APPLIED'}
+'INJECTED'
+`;
+ function addBroadAcl(dir) {
+   const r=spawnSync(ps,['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(poison,'utf16le').toString('base64')],{
+     env:{...process.env,RC_TEST_TEMP_PATH_B64:Buffer.from(dir,'utf8').toString('base64')},
+     shell:false,windowsHide:true,encoding:'utf8',timeout:7000,maxBuffer:16000
+   });
+   assert.equal(r.status,0,r.stderr?.slice(-200)||'Native ACL fixture failed');
+   assert.equal(r.stdout.trim(),'INJECTED');
+ }
+ try{
+   fs.mkdirSync(safe);
+   const existing=path.join(safe,'state.json');
+   writeRouterStateAtomic(existing,state(1));
+   addBroadAcl(existing+'.write-lock');
+   assert.throws(()=>writeRouterStateAtomic(existing,state(2),1),/ROUTER_WINDOWS_ACL_UNPROVEN/);
+   assert.equal(JSON.parse(fs.readFileSync(existing,'utf8')).generation,1);
+   fs.mkdirSync(broad);addBroadAcl(broad);
+   const newFile=path.join(broad,'state.json');
+   assert.throws(()=>writeRouterStateAtomic(newFile,state(1)),/ROUTER_WINDOWS_ACL_UNPROVEN/);
+   assert.equal(fs.existsSync(newFile),false);
+   assert.equal(fs.existsSync(newFile+'.write-lock'),false);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
