@@ -48,9 +48,18 @@ jobs:
           # the production installer default and require the exact head SHA.
           if ($env:GITHUB_REPOSITORY -ceq 'TandemVector-Labs/ChatGPTRemoteCommander-legacy') {
             if ($env:RC_SOURCE_REF -cne $env:RC_EXPECTED_COMMIT -or $env:RC_EXPECTED_COMMIT -notmatch '^[0-9a-f]{40}$') { throw 'LEGACY_QA_SOURCE_PIN_REQUIRED' }
-            $env:GIT_CONFIG_COUNT='1'
-            $env:GIT_CONFIG_KEY_0='url.https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git.insteadOf'
-            $env:GIT_CONFIG_VALUE_0='https://github.com/GOD13emad/ChatGPTRemoteCommander.git'
+            # Only the two disposable installation worktrees may rewrite Git
+            # origin. Unrelated qualification test fixtures retain the canonical
+            # personal origin and its strict security assertions.
+            $qaConfig=Join-Path $env:RUNNER_TEMP 'rc-legacy-exact-origin-qa.gitconfig'
+            if(Test-Path -LiteralPath $qaConfig){throw 'LEGACY_QA_CONFIG_COLLISION'}
+            $qaContents="[url `"https://github.com/TandemVector-Labs/ChatGPTRemoteCommander-legacy.git`"]`n    insteadOf = https://github.com/GOD13emad/ChatGPTRemoteCommander.git`n"
+            [IO.File]::WriteAllText($qaConfig,$qaContents,[Text.UTF8Encoding]::new($false))
+            $env:GIT_CONFIG_COUNT='2'
+            $env:GIT_CONFIG_KEY_0='includeIf.gitdir/i:**/ChatGPTRemoteCommander-server-stage-*/.path'
+            $env:GIT_CONFIG_VALUE_0=$qaConfig
+            $env:GIT_CONFIG_KEY_1='includeIf.gitdir/i:**/rc-server-app/.path'
+            $env:GIT_CONFIG_VALUE_1=$qaConfig
             Write-Output 'LEGACY_QA_EXACT_ORIGIN: TandemVector-Labs/ChatGPTRemoteCommander-legacy'
           }
           $script=Join-Path $env:GITHUB_WORKSPACE 'server-install-windows.ps1'
